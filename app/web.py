@@ -353,7 +353,6 @@ def save_grab_list():
             'xqjc': item.get('xqjc', ''),
             'xklxdm': item.get('xklxdm', ''),
             'kcptdm': item.get('kcptdm', ''),
-            'autoReplace': item.get('autoReplace', False),
         })
     storage.save_grab_list(cleaned)
     return jsonify({'code': 0, 'message': f'已保存 {len(cleaned)} 门课程'})

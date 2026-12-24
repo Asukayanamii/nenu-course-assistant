@@ -4,7 +4,7 @@ const POOL_NAMES = {'02':'本部专业','06':'本部公共','07':'净月专业',
 // ===== Global State =====
 let loginConfig = null;     // 最近一次选课配置（会话状态刷新时复用，避免展示被清空）
 let loginState = false;     // 界面上的登录状态，用于与后台会话状态同步
-let grabCourses = [];       // {kcrwdm,kcmc,jxbmc,teaxms,pkrs,jxbrs,xqjc,xklxdm,autoReplace,kcptdm}
+let grabCourses = [];       // {kcrwdm,kcmc,jxbmc,teaxms,pkrs,jxbrs,xqjc,xklxdm,kcptdm}
 let grabRunning = false;
 let grabController = null;
 let grabQueue = [];         // courses still being tried this round
@@ -37,6 +37,7 @@ function addLog(type, msg) {
     message.textContent = msg;
     row.append(time, message);
     el.append(row);
+    document.getElementById('export-log').disabled = false;
     while (el.childElementCount > 500) el.firstElementChild.remove();
     el.scrollTop = el.scrollHeight;
 }
@@ -47,4 +48,16 @@ function showTmpMsg(msg) {
     el.textContent = msg;
     document.body.appendChild(el);
     setTimeout(() => el.remove(), 2000);
+}
+
+function exportTaskLog() {
+    const rows = document.querySelectorAll('#status-log > div');
+    if (!rows.length) return;
+    const text = Array.from(rows, row => row.textContent).join('\r\n');
+    const url = URL.createObjectURL(new Blob(['\uFEFF', text], {type:'text/plain;charset=utf-8'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = '选课任务-' + new Date().toISOString().replace(/[:.]/g, '-') + '.txt';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
