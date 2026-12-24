@@ -1,6 +1,10 @@
-# v2.3.0 · 任务稳定性与使用边界
+## 下载
 
-Windows 用户下载下方 Assets 中的 **NENU.v2.3.0.exe** 到独立文件夹，双击后打开控制台显示的本机地址即可，无需安装 Python。关闭控制台可退出。请先阅读 [许可与免责声明](https://github.com/Asukayanamii/nenu-course-assistant/blob/v2.3.0/LICENSE)。
+- [NENU抢课系统v2.3.0.exe](https://github.com/Asukayanamii/nenu-course-assistant/releases/download/v2.3.0/NENU.v2.3.0.exe)（Windows，点击直接下载）
+
+下载后放入独立文件夹，双击运行，在浏览器打开控制台显示的本机地址。无需安装 Python。关闭控制台可退出。请先阅读 [许可与免责声明](https://github.com/Asukayanamii/nenu-course-assistant/blob/v2.3.0/LICENSE)。
+
+## v2.3.0 · 任务稳定性与使用边界
 
 - 新增非商业学习与交流许可、页面风险提示和随包许可。严禁倒卖、代抢、未经授权的自动化及攻击服务。
 - 默认跳过冲突。替换须在启动前指定原课并一次确认。已保存的旧开关不再授权退课。
