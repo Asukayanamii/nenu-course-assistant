@@ -355,7 +355,7 @@ async function loadDetail(idx, kcptdm, kcmc, xklxdm) {
             return;
         }
 
-        inner.innerHTML = rows.map(r => {
+        inner.innerHTML = rows.map((r, index) => {
             const hasSlot = parseInt(r.jxbrs || 0) < parseInt(r.pkrs || 0);
             const inList = grabCourses.some(g => g.kcrwdm === r.kcrwdm);
             return '<div class="item ' + (hasSlot ? 'hasslot' : 'full') + '">'
@@ -368,18 +368,23 @@ async function loadDetail(idx, kcptdm, kcmc, xklxdm) {
                         + ' data-teaxms="' + esc(r.teaxms || '') + '"'
                         + ' data-pkrs="' + (r.pkrs || 0) + '"'
                         + ' data-jxbrs="' + (r.jxbrs || 0) + '"'
-                        + ' data-xqjc="' + esc((r.xqjc || '').substring(0, 30)) + '"'
+                        + ' data-xqjc="' + esc(r.xqjc || '') + '"'
                         + ' data-xklxdm="' + (r._xklxdm || xklxdm || '') + '"'
                         + ' data-kcptdm="' + kcptdm + '">')
                 + '<strong>' + esc(r.jxbmc || '') + '</strong>'
                 + ' | ' + esc(r.teaxms || '')
                 + ' | ' + (r.pkrs || '?') + '/' + (r.jxbrs || '?')
                 + (hasSlot ? ' <span class="badge-status badge-success">有名额</span>' : ' <span class="badge-status badge-danger">已满</span>')
-                + ' | <span style="color:#666">' + esc((r.xqjc || '').substring(0, 30)) + '</span>'
+                + ' | <span style="color:#666">' + esc(r.xqjc || '') + '</span>'
                 + (inList ? ''
-                    : ' <button class="btn btn-sm btn-success" onclick="addToGrab(\'' + r.kcrwdm + '\',\'' + esc(r.kcmc) + '\',\'' + esc(r.jxbmc || '') + '\',\'' + esc(r.teaxms || '') + '\',' + (r.pkrs || 0) + ',' + (r.jxbrs || 0) + ',\'' + esc((r.xqjc || '').substring(0, 30)) + '\',\'' + (r._xklxdm || xklxdm || '') + '\',\'' + kcptdm + '\')">加入任务</button>')
+                    : ' <button class="btn btn-sm btn-success" data-add-index="' + index + '">加入任务</button>')
                 + '</div>';
         }).join('');
+        inner.querySelectorAll('[data-add-index]').forEach(button => {
+            const r = rows[Number(button.dataset.addIndex)];
+            button.onclick = () => addToGrab(r.kcrwdm, r.kcmc, r.jxbmc || '', r.teaxms || '',
+                r.pkrs || 0, r.jxbrs || 0, r.xqjc || '', r._xklxdm || xklxdm, kcptdm);
+        });
     } catch(e) {
         inner.innerHTML = '<span class="text-red">加载失败: ' + esc(e.message) + '</span>';
     }
@@ -403,7 +408,7 @@ async function loadSelected() {
             + '<td>' + esc(r.teaxms || '') + '</td>'
             + '<td>' + esc(r.jxbmc || '') + '</td>'
             + '<td>' + (r.xf || '-') + '</td>'
-            + '<td style="font-size:12px">' + esc((r.xqjc || '').substring(0, 30)) + '</td>'
+            + '<td style="font-size:12px">' + esc(r.xqjc || '') + '</td>'
             + '<td style="font-size:12px">' + esc((r.jxcdmcs || '').substring(0, 20)) + '</td>'
             + '<td><button class="btn btn-sm btn-danger">退选</button></td>'
             + '</tr>'
@@ -456,6 +461,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (savedSkip !== null) document.getElementById('f-skip-conflict').checked = savedSkip === '1';
 
     await refreshTask();
+    if (!grabRunning) refreshPreviews();
     setInterval(refreshTask, 1200);
 
     // 检查登录状态

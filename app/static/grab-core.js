@@ -15,7 +15,7 @@ function addToGrab(kcrwdm, kcmc, jxbmc, teaxms, pkrs, jxbrs, xqjc, xklxdm, kcptd
     });
     renderGrabList();
     apiSaveGrabList(grabCourses);
-    showTmpMsg('已加入任务列表: ' + kcmc);
+    refreshPreviews([grabCourses.at(-1)]);
 }
 
 function moveGrab(index, offset) {
@@ -29,44 +29,68 @@ function moveGrab(index, offset) {
 function removeGrab(kcrwdm) {
     if (grabRunning || commandPending) return showTmpMsg('请先停止任务再修改列表');
     replacements.delete(kcrwdm);
+    previews.delete(kcrwdm);
     grabCourses = grabCourses.filter(g => g.kcrwdm !== kcrwdm);
     renderGrabList();
     apiSaveGrabList(grabCourses);
 }
 
-// 配对只在当前页面有效，不从磁盘恢复退课授权。
-const replacements = new Map();
+// 开关只在本页有效，启动时重新核对原课。
+const replacements = new Set();
+const previews = new Map();
 
 function courseLabel(c) {
     return [c.kcmc, c.jxbmc, c.teaxms, c.kcrwdm].filter(Boolean).join(' · ');
 }
 
-async function chooseReplacement(i, button) {
-    if (grabRunning || commandPending) return;
-    const target = grabCourses[i];
-    if (replacements.delete(target.kcrwdm)) return renderGrabList();
-    button.disabled = true;
+function previewText(course) {
+    const key = course.kcrwdm;
+    const active = currentTask?.active && currentTask.replacements?.[key];
+    if (active) return '已授权退选 ' + courseLabel(active);
+    const info = previews.get(key);
+    if (!info) return '待核对';
+    const labels = info.matches.map(courseLabel).join('、');
+    if (info.status === 'matched') return '可能冲突 · ' + labels;
+    const status = {already:'已选此班', none:'未发现时间冲突', multiple:'多门冲突，不退课',
+                    unknown:'信息不全，不退课', failed:'查询失败，启动时重查'}[info.status];
+    return [status, labels].filter(Boolean).join(' · ');
+}
+
+function updatePreviews() {
+    document.querySelectorAll('#grab-tbody .conflict-preview').forEach((el, i) => {
+        el.textContent = previewText(grabCourses[i]);
+    });
+}
+
+let previewVersion = 0;
+async function refreshPreviews(added = []) {
+    if (!grabCourses.length || grabRunning) return;
+    const version = ++previewVersion;
     try {
-        const data = await apiQuerySelected();
-        const options = checkedRows(data).filter(c => c.kcrwdm && c.kcrwdm !== target.kcrwdm);
-        if (!button.isConnected || grabRunning || commandPending) return;
-        if (!options.length) return alert('没有可配对的已选课程');
-        if (!data.session_id) return alert('未能核对会话，请刷新后重试');
-        const select = document.createElement('select');
-        select.style.maxWidth = '220px';
-        select.add(new Option('请选择允许退选的原课', ''));
-        options.forEach((c, index) => select.add(new Option(courseLabel(c), index)));
-        select.onchange = () => {
-            if (grabRunning || commandPending || !select.value) return;
-            replacements.set(target.kcrwdm, {...options[select.value], session_id: data.session_id});
-            renderGrabList();
-        };
-        button.replaceWith(select);
-    } catch (error) {
-        alert(error.message);
-    } finally {
-        button.disabled = false;
+        const data = await taskRequest('/preview', {items:grabCourses});
+        if (version !== previewVersion || grabRunning) return;
+        previews.clear();
+        for (const [id, info] of Object.entries(data.previews)) previews.set(id, info);
+        updatePreviews();
+        if (added.length === 1) showTmpMsg('已加入 ' + added[0].kcmc + ' · ' + previewText(added[0]));
+        if (added.length > 1) showTmpMsg('已加入 ' + added.length + ' 个教学班，请在任务列表查看冲突');
+        return data;
+    } catch {
+        if (version !== previewVersion || grabRunning) return;
+        for (const c of grabCourses) previews.set(c.kcrwdm, {status:'failed', matches:[]});
+        updatePreviews();
+        if (added.length) showTmpMsg('已加入，暂时无法核对冲突');
     }
+}
+
+function toggleReplacement(index, input) {
+    if (grabRunning || commandPending) return;
+    const key = grabCourses[index].kcrwdm;
+    if (input.checked) {
+        replacements.add(key);
+        if (document.getElementById('f-skip-conflict').checked) showTmpMsg('需关闭「跳过时间冲突」才能替换');
+        if (!previews.has(key) || previews.get(key).status === 'failed') refreshPreviews();
+    } else replacements.delete(key);
 }
 
 let addingBatch = false;
@@ -128,7 +152,7 @@ async function collectChecked() {
                     teaxms: row.teaxms || '',
                     pkrs: parseInt(row.pkrs) || 0,
                     jxbrs: parseInt(row.jxbrs) || 0,
-                    xqjc: (row.xqjc || '').substring(0, 30),
+                    xqjc: row.xqjc || '',
                     xklxdm: row._xklxdm || xklxdm || '',
                     kcptdm: kcptdm || '',
                 });
@@ -137,7 +161,10 @@ async function collectChecked() {
         } catch(e) {
             alert('查询中断：' + e.message);
             renderGrabList();
-            if (count) apiSaveGrabList(grabCourses);
+            if (count) {
+                apiSaveGrabList(grabCourses);
+                refreshPreviews(grabCourses.slice(-count));
+            }
             return;
         }
     }
@@ -145,7 +172,7 @@ async function collectChecked() {
     if (count) {
         renderGrabList();
         apiSaveGrabList(grabCourses);
-        showTmpMsg('已批量加入 ' + count + ' 个课堂');
+        refreshPreviews(grabCourses.slice(-count));
     } else {
         alert('勾选的课堂已在任务列表中');
     }
@@ -160,11 +187,11 @@ function renderGrabList() {
     }
     let h = '';
     grabCourses.forEach((g, i) => {
-        const original = replacements.get(g.kcrwdm);
+        const enabled = grabRunning ? currentTask?.replacements?.[g.kcrwdm] : replacements.has(g.kcrwdm);
         const hasSlot = parseInt(g.jxbrs) < parseInt(g.pkrs);
         const poolName = POOL_NAMES[g.xklxdm] || g.xklxdm || '';
         h += '<tr>'
-            + '<td><strong>' + esc(g.kcmc) + '</strong></td>'
+            + '<td><strong>' + esc(g.kcmc) + '</strong><br><small>' + esc(g.kcrwdm) + '</small></td>'
             + '<td>' + esc(g.jxbmc || '') + '</td>'
             + '<td>' + esc(g.teaxms || '') + '</td>'
             + '<td>' + (poolName ? '<span class="badge-status badge-info">' + esc(poolName) + '</span>' : '') + '</td>'
@@ -172,8 +199,10 @@ function renderGrabList() {
             + (hasSlot ? '<span class="badge-status badge-success">有名额</span>' : '<span class="badge-status badge-danger">已满</span>') + '</td>'
             + '<td><input aria-label="候选组" maxlength="24" style="width:86px" placeholder="独立" value="'
             + esc(g.group) + '" onchange="setGroup(' + i + ', this)"></td>'
-            + '<td><button class="btn btn-sm btn-outline" onclick="chooseReplacement(' + i + ', this)">'
-            + (original ? '取消配对 · ' + esc(courseLabel(original)) : '指定原课') + '</button></td>'
+            + '<td><label class="toggle toggle-sm"><input aria-label="自动替换" type="checkbox"'
+            + (enabled ? ' checked' : '') + ' onchange="toggleReplacement(' + i + ', this)">'
+            + '<span class="slider"></span></label><div class="conflict-preview">'
+            + esc(previewText(g)) + '</div></td>'
             + '<td style="white-space:nowrap">'
             + '<button class="btn btn-sm btn-outline" aria-label="上移" onclick="moveGrab(' + i + ',-1)"'
             + (i === 0 ? ' disabled data-edge' : '') + '>↑</button> '
@@ -275,19 +304,44 @@ async function startGrab() {
         return alert(error.message);
     }
     const skipConflicts = document.getElementById('f-skip-conflict').checked;
-    const authorized = skipConflicts ? new Map() : new Map(replacements);
-    if (authorized.size) {
+    const authorized = new Map();
+    if (replacements.size && skipConflicts) {
+        if (!confirm('已开启「跳过时间冲突」，本次不会退课。仍按跳过方式启动？')) return;
+    } else if (replacements.size) {
+        commandPending = true;
+        requestGeneration++;
+        controls('正在核对已选课程…');
+        try {
+            const data = await refreshPreviews();
+            if (!data?.session_id) return alert('无法核对当前课表，请重试或关闭自动替换');
+            for (const key of replacements) {
+                const info = previews.get(key);
+                if (info?.status === 'matched') {
+                    authorized.set(key, {...info.matches[0], session_id:data.session_id});
+                }
+            }
+        } finally {
+            commandPending = false;
+            controls(taskTitle(currentTask));
+        }
+    }
+    if (!skipConflicts && replacements.size) {
         const before = [...authorized.values()].map(o => o.kcrwdm);
         if (new Set(before).size !== before.length) {
             return alert('同一门原课只能授权给一个目标，以免反复退选');
         }
         const targets = new Set(grabCourses.map(c => c.kcrwdm));
         if ([...authorized.values()].some(old => targets.has(old.kcrwdm))) {
-            return alert('原课同时在任务列表内，请先移除原课或取消配对');
+            return alert('原课同时在任务列表内，请先移除原课或关闭自动替换');
         }
         const pairs = grabCourses.filter(c => authorized.has(c.kcrwdm))
             .map(c => '退选 ' + courseLabel(authorized.get(c.kcrwdm)) + '\n改选 ' + courseLabel(c));
-        if (!confirm('仅授权本次任务以下配对。退课有丢失名额的风险，改选失败时将尝试补回原课，无法保证成功。\n\n' +
+        for (const c of grabCourses) {
+            if (replacements.has(c.kcrwdm) && !authorized.has(c.kcrwdm)) {
+                pairs.push('仅尝试选入，不退课 · ' + courseLabel(c) + ' · ' + previewText(c));
+            }
+        }
+        if (!confirm('请核对本次任务的自动替换安排。退课有丢失名额的风险，改选失败时将尝试补回原课，无法保证成功。\n\n' +
                      pairs.join('\n\n') + '\n\n确认启动？')) return;
     }
     localStorage.setItem('grab_req_delay', delay);
@@ -395,6 +449,8 @@ function applyTask(task) {
     }
     controls(taskTitle(task));
     if (task.id === previous?.id && previous.active && !task.active) {
+        previews.clear();
+        renderGrabList();
         notifyTask(taskTitle(task) + '，请核对结果');
     } else if (task.id === previous?.id && task.success > previous.success) {
         notifyTask('成功选入课程，请核对结果');

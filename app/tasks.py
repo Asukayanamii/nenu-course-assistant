@@ -11,6 +11,7 @@ from functools import wraps
 
 from . import session_manager, storage
 from .pagination import pages, POOLS
+from .conflicts import preview
 from .diagnostics import brief, describe
 
 ACTIVE = {'waiting', 'running', 'paused', 'stopping'}
@@ -130,6 +131,8 @@ class Task:
                 return dict(code=0, unchanged=True)
             return dict(code=0, id=self.id, version=version, state=self.state,
                         active=self.state in ACTIVE, startAt=self.start_at,
+                        replacements={key: {k: old.get(k) for k in ('kcmc', 'kcrwdm', 'jxbmc', 'teaxms')}
+                                      for key, old in self.pairs.items()},
                         items=deepcopy(self.courses), progress=self.progress.copy(),
                         logs=list(self.logs), success=self.success, round=self.round,
                         skip=self.skip, delay=round(self.delay*1000), cycle=round(self.cycle*1000))
@@ -205,9 +208,9 @@ class Task:
         selected = self.selected()
         if any(r.get('kcrwdm') == c['kcrwdm'] for r in selected):
             return '已选上'
-        matches = [r for r in selected if r.get('kcmc') == old['kcmc']]
+        matches = [r for r in selected if r.get('kcrwdm') == old['kcrwdm']]
         if len(matches) != 1 or any(matches[0].get(k) != old.get(k)
-                                    for k in ('kcrwdm', '_xklxdm', 'jxbdm')):
+                                    for k in ('kcmc', '_xklxdm', 'jxbdm')):
             return Retry('原课不唯一或已变化，未退课')
         current = matches[0]
         rows = self.query([c.get('xklxdm') or self.client.xklxdm],
@@ -215,6 +218,9 @@ class Task:
         targets = [r for r in rows if r.get('kcrwdm') == c['kcrwdm']]
         if len(targets) != 1 or targets[0].get('kcmc') != c.get('kcmc'):
             return Retry('目标教学班已变化，未退课')
+        check = preview({**targets[0], 'kcptdm': c['kcptdm']}, selected)
+        if check['status'] != 'matched' or check['matches'][0]['kcrwdm'] != old['kcrwdm']:
+            return Retry('课表冲突无法唯一对应已确认编号，未退课')
         count, capacity = (str(targets[0].get(k)) for k in ('jxbrs', 'pkrs'))
         if not count.isdecimal() or not capacity.isdecimal() or int(count) >= int(capacity):
             return Retry('目标课暂无余量')
@@ -290,7 +296,7 @@ class Task:
                 self.log(f'选课 · {label(c)} · {detail}', 'info', summary)
                 return self.replace(c, msg)
             if time_conflict:
-                detail += ' · 未指定原课，不退课'
+                detail += ' · 未授权替换，不退课'
         return Retry(detail, summary)
 
     def execute(self):
@@ -311,7 +317,7 @@ class Task:
         with self.lock:
             self.checkpoint()
             self.state = 'running'
-            policy = '跳过冲突' if self.skip else '冲突重试，仅替换已授权配对'
+            policy = '跳过冲突' if self.skip else '冲突重试，仅替换已确认的教学班'
             self.log(f'后台任务启动，共 {len(queue)} 个教学班 · 选课间隔 {round(self.delay*1000)} ms'
                      f' · 轮次间隔 {round(self.cycle*1000)} ms · {policy}',
                      summary=f'抢课启动，目标 {len(queue)} 门')
