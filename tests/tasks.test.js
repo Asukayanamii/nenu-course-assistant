@@ -3,7 +3,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
-const source = ['state','api','grab-core','ui'].map(name =>
+const source = ['state','api','grab-list','grab-core','ui'].map(name =>
     fs.readFileSync(__dirname+'/../app/static/'+name+'.js','utf8')).join('\n');
 
 function runtime() {
@@ -221,4 +221,40 @@ test('限流不自动重试，切换会话清除旧授权', async () => {
     await t.run("syncPreviews('new')");
     assert.equal(t.calls.length,1);
     assert.equal(t.run('retryAt'),0);
+});
+
+test('连续编辑按提交时的快照和上一笔返回的版本保存', async () => {
+    const t = runtime();
+    await t.run(`
+        fetch = async (_, options) => {
+            if (!options.body) return {ok:true,json:async()=>({code:0,revision:4,data:[]})};
+            const {items,revision} = JSON.parse(options.body);
+            calls.push(revision,items.length);
+            return {ok:true,json:async()=>({code:0,revision:revision+1})};
+        };
+        apiLoadGrabList().then(() => {
+            const items = [{kcrwdm:'a'}];
+            apiSaveGrabList(items);
+            items.push({kcrwdm:'b'});
+            return apiSaveGrabList(items);
+        })
+    `);
+    assert.deepEqual(t.calls,[4,1,5,2]);
+    assert.equal(t.run('listRevision'),6);
+});
+
+test('旧页面冲突后保留旧版本，不能覆盖其他页面', async () => {
+    const t = runtime();
+    await t.run(`
+        listRevision=2;
+        fetch=async (_, options)=>{
+            calls.push(JSON.parse(options.body).revision);
+            return {ok:false,json:async()=>({code:-409,message:'列表版本已变化'})};
+        };
+        apiSaveGrabList([]);
+        apiSaveGrabList([])
+    `);
+    assert.deepEqual(t.calls,[2,2]);
+    assert.equal(await t.run('saveQueue'),false);
+    assert.match(t.elements['list-warning'].textContent,/版本已变化/);
 });

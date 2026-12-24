@@ -182,7 +182,7 @@ def open_browser_login():
 
 
 def close_browser():
-    browser_session.close()
+    return browser_session.close()
 
 
 def browser_refresh():

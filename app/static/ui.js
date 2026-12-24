@@ -193,7 +193,7 @@ async function refreshBrowserSession() {
 async function closeBrowser() {
     try {
         const r = await apiBrowserClose();
-        showMsg('cookie-result', r.message || '已关闭', 'info');
+        showMsg('cookie-result', r.message || '已关闭', r.code === 0 ? 'info' : 'err');
         renderSessionStatus(r);
     } catch (e) {
         showMsg('cookie-result', '关闭失败：' + e.message, 'err');
@@ -487,7 +487,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             grabCourses = d.data;
             renderGrabList();
         }
-    } catch(e) { /* ignore */ }
+    } catch(e) {
+        listWarning('列表加载失败，请刷新页面后再编辑');
+    }
 
     // 恢复频率设置
     const savedReq = localStorage.getItem('grab_req_delay');
