@@ -8,8 +8,8 @@ from flask import Flask
 
 from app import tasks, web
 
-OLD = dict(kcmc='原课', kcrwdm='old', jxbdm='class', _xklxdm='02', session_id='s')
-NEW = dict(kcmc='目标', kcrwdm='new', xklxdm='08', kcptdm='p', jxbrs=1, pkrs=2)
+OLD = dict(xqjc='星期二05,06节', kcmc='原课', kcrwdm='old', jxbdm='class', _xklxdm='02', session_id='s')
+NEW = dict(xqjc='星期二05,06节', kcmc='目标', kcrwdm='new', xklxdm='08', kcptdm='p', jxbrs=1, pkrs=2)
 CONFLICT = dict(code=-2, message='与 您的《原课》上课时间有冲突')
 OK = dict(code=0)
 
@@ -79,6 +79,36 @@ class Tasks(unittest.TestCase):
     def test_ambiguous_original(self):
         self.client.add_course.side_effect = [CONFLICT, OK]
         self.client.query_yxkc.return_value = dict(rows=[OLD, dict(OLD, kcrwdm='other')])
+        self.assertEqual(self.run_now()['round'], 2)
+        self.client.cancel_course.assert_not_called()
+
+    def test_preview_batch_read_only(self):
+        self.client.query_yxkc.return_value = dict(rows=[OLD])
+        with patch.object(web, '_make_client', return_value=self.client):
+            response = self.app.test_client().post('/api/task/preview', json={
+                'items': [NEW, dict(NEW, kcrwdm='other', xqjc='星期三01,02节')]})
+        result = response.get_json()
+        self.assertEqual(result['previews']['new']['matches'][0]['kcrwdm'], 'old')
+        self.assertEqual(result['previews']['other']['status'], 'none')
+        self.assertEqual(self.client.query_yxkc.call_count, len(tasks.POOLS))
+        self.client.cancel_course.assert_not_called()
+        self.client.add_course.assert_not_called()
+
+    def test_no_cancel_if_id_pool_class_or_time_changes(self):
+        for changes in [dict(kcrwdm='other'), dict(jxbdm='other'),
+                        dict(xqjc='星期三05,06节'), dict(xqjc=''), dict(pool='06')]:
+            with self.subTest(changes=changes):
+                pool = changes.pop('pool', '02')
+                self.client.query_yxkc.side_effect = lambda xklxdm, **kw: dict(
+                    rows=[dict(OLD, **changes)] if xklxdm == pool else [])
+                self.client.add_course.side_effect = [CONFLICT, OK]
+                self.assertEqual(self.run_now()['round'], 2)
+                self.client.cancel_course.assert_not_called()
+
+    def test_no_cancel_if_target_time_changes(self):
+        self.client.query_yxkc.return_value = dict(rows=[OLD])
+        self.client.query_kxkc.return_value = dict(rows=[dict(NEW, xqjc='星期一01,02节')])
+        self.client.add_course.side_effect = [CONFLICT, OK]
         self.assertEqual(self.run_now()['round'], 2)
         self.client.cancel_course.assert_not_called()
 

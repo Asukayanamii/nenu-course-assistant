@@ -3,6 +3,7 @@ import time
 from flask import send_from_directory, current_app, Blueprint, render_template, request, jsonify
 
 from .client import CourseClient, BASE_URL
+from .conflicts import preview
 from . import storage
 from . import session_manager, tasks
 from .pagination import pages, POOLS
@@ -313,6 +314,25 @@ def save_grab_list():
     cleaned = tasks.clean_items(items)
     storage.save_grab_list(cleaned)
     return jsonify({'code': 0, 'message': f'已保存 {len(cleaned)} 门课程'})
+
+
+@api.post('/api/task/preview')
+def task_preview():
+    data = request.get_json(silent=True)
+    items = data.get('items') if isinstance(data, dict) else None
+    if not isinstance(items, list) or not items or not all(
+            isinstance(c, dict) and isinstance(c.get('kcrwdm'), str) and c['kcrwdm'] for c in items):
+        return jsonify(code=-1, message='教学班编号缺失')
+    client = _make_client()
+    if not client:
+        return jsonify(code=-401, message='请先登录')
+    result = pages(client, POOLS, client.query_yxkc, 50, 'kcrwdm')
+    if result['code'] != 0:
+        if result['code'] == -401:
+            session_manager.note_failure(client)
+        return jsonify(code=result['code'], message='已选课程查询不完整')
+    return jsonify(code=0, session_id=result['session_id'],
+                   previews={c['kcrwdm']: preview(c, result['rows']) for c in items})
 
 
 @api.get('/api/task')

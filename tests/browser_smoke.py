@@ -13,13 +13,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import session_manager, storage, tasks
 from main import create_app
 
-original = dict(kcmc='原课', kcrwdm='old', jxbdm='old-class', _xklxdm='02')
-target = dict(kcmc='目标课', kcrwdm='new', xklxdm='08', kcptdm='p', pkrs=3, jxbrs=2)
+original = dict(xqjc='星期二05,06节', kcmc='原课', kcrwdm='old', jxbdm='old-class', _xklxdm='02')
+target = dict(xqjc='星期三01,02节；星期四03,04节；星期五07,08节；星期二05,06节', kcmc='目标课', kcrwdm='new', xklxdm='08', kcptdm='p', pkrs=3, jxbrs=2)
 
 
 def smoke():
     writes, dialogs, errors = [], [], []
-    saved = [dict(target, kcmc='备选课', kcrwdm='other'), target]
+    saved = [dict(target, kcmc='备选课', kcrwdm='other')]
 
     entered, release = threading.Event(), threading.Event()
     client = Mock(session_id='s')
@@ -78,6 +78,16 @@ def interact(url, writes, dialogs, errors, entered, release):
                 constructor(title, options) { messages.push(options.body); }
             };
         }''')
+        page.evaluate('''async () => {
+            document.body.insertAdjacentHTML('beforeend',
+                '<div id="detail-inner-99"></div><span id="stat-99"></span>');
+            await loadDetail(99, 'p', '目标课', '08');
+        }''')
+        with page.expect_response('**/api/grab_list'):
+            page.click('[data-add-index="0"]')
+        page.locator('#grab-tbody tr').last.locator('.conflict-preview', has_text='原课 · old').wait_for()
+        assert storage.get_grab_list()[-1]['xqjc'] == target['xqjc']
+        assert not writes
         assert page.input_value('#f-req-delay') == '200'
         assert page.input_value('#f-cycle-delay') == '300'
         page.fill('#f-req-delay', '2000')
@@ -87,7 +97,7 @@ def interact(url, writes, dialogs, errors, entered, release):
         assert page.input_value('#f-cycle-delay') == '300'
         page.fill('#f-req-delay', '150')
         page.fill('#f-cycle-delay', '450')
-        page.locator('#page-grab .toggle').click()
+        page.locator('#f-skip-conflict + .slider').click()
         page.click('#notify-toggle')
         assert page.locator('#notify-toggle').get_attribute('aria-pressed') == 'true'
         assert page.get_by_role('button', name='上移').first.is_disabled()
@@ -123,9 +133,11 @@ def interact(url, writes, dialogs, errors, entered, release):
         assert page.input_value('#f-req-delay') == '150'
         assert page.input_value('#f-cycle-delay') == '450'
         assert not page.is_checked('#f-skip-conflict')
-        page.get_by_role('button', name='指定原课').click()
-        page.select_option('#grab-tbody select', '0')
-        page.click('#btn-grab-start')
+        page.click('#grab-tbody .slider')
+        page.locator('.conflict-preview', has_text='原课 · old').wait_for()
+        assert not writes
+        with page.expect_response('**/api/task/start'):
+            page.click('#btn-grab-start')
         assert entered.wait(5), errors
         page.close()
         release.set()
@@ -138,7 +150,7 @@ def interact(url, writes, dialogs, errors, entered, release):
         page.click('#nav-grab')
         page.locator('#progress-list').get_by_text('改选失败，已补回原课').wait_for()
         assert writes == ['add:new','cancel:old','add:new','add:old'], writes
-        assert len(dialogs) == 1, dialogs
+        assert len(dialogs) == 1 and '原课 · old' in dialogs[0] and '目标课 · new' in dialogs[0], dialogs
         log = page.locator('#status-log')
         assert '抢课启动，目标 1 门' in log.inner_text()
         assert 'code=-2' not in log.inner_text()

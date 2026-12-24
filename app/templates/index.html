@@ -125,6 +125,7 @@ table tr:hover td { background: #fafbfc; }
 .toggle input:checked + .slider { background:#1a3a6b; }
 .toggle input:checked + .slider::before { transform:translateX(18px); }
 .toggle-label { font-size:12px; white-space:nowrap; }
+.conflict-preview { font-size:12px; min-width:140px; max-width:260px; white-space:normal; overflow-wrap:anywhere; }
 .toggle-sm { width:32px; height:18px; }
 .toggle-sm .slider::before { width:12px; height:12px; left:3px; top:3px; }
 .toggle-sm input:checked + .slider::before { transform:translateX(14px); }
@@ -369,7 +370,7 @@ table tr:hover td { background: #fafbfc; }
         <div style="overflow-x:auto;margin-bottom:12px">
             <table>
                 <thead><tr>
-                    <th>课程名称</th><th>教学班</th><th>教师</th><th>课程池</th><th>容量</th><th>候选组</th><th>替换配对（可选）</th><th>排序与移除</th>
+                    <th>课程名称</th><th>教学班</th><th>教师</th><th>课程池</th><th>容量</th><th>候选组</th><th>自动替换</th><th>排序与移除</th>
                 </tr></thead>
                 <tbody id="grab-tbody"></tbody>
             </table>
@@ -390,7 +391,7 @@ table tr:hover td { background: #fafbfc; }
                     <span class="slider"></span>
                 </label>
                 <span class="toggle-label">跳过时间冲突</span>
-                <span class="toggle-hint">关闭后未配对的冲突课进入下一轮</span>
+                <span class="toggle-hint">开启时优先跳过，所有自动替换开关均不生效</span>
             </div>
         </div>
         <div class="form-row" style="margin-bottom:8px">
@@ -403,7 +404,7 @@ table tr:hover td { background: #fafbfc; }
         </div>
         <p class="text-muted" style="margin-bottom:6px">设置时间后点击开始任务。电脑需保持唤醒，超过预定时间 60 秒不再启动。</p>
         <p class="text-muted" style="margin-bottom:10px">轮末两种间隔相加。轮次间隔填 0 时按 300 毫秒执行。普通失败将持续重试，可随时停止。</p>
-        <p class="text-muted" style="margin-bottom:10px">关闭跳过冲突并指定原课后，启动时统一确认替换。替换会先退课，无法保证原名额可恢复。停止不会撤销已提交的请求。</p>
+        <p class="text-muted" style="margin-bottom:10px">加入时按课表预判冲突。要自动替换，请打开对应教学班的开关，关闭「跳过时间冲突」，启动时核对原课名称和编号。替换会先退课，无法保证原名额可恢复。停止不会撤销已提交的请求。</p>
         <div class="toolbar">
             <button class="btn btn-success" id="btn-grab-start" disabled onclick="startGrab()">开始任务</button>
             <button class="btn btn-danger" id="btn-grab-stop" onclick="stopGrab()" disabled>停止</button>
