@@ -1,0 +1,111 @@
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import requests
+from flask import Flask
+
+from app import storage, web, session_manager
+from app.client import CourseClient
+
+
+class Offline(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / 'storage.json'
+        for p in [patch.multiple(storage, DATA_DIR=tmp.name, DATA_FILE=str(self.path),
+                                 TEMPLATE_FILE=str(self.path.with_suffix('.template'))),
+                  patch.object(requests.Session, 'request', side_effect=AssertionError('offline'))]:
+            p.start()
+            self.addCleanup(p.stop)
+
+class LocalTests(Offline):
+    def test_concurrent(self):
+        with ThreadPoolExecutor(6) as workers:
+            futures = [workers.submit(fun, val) for _ in range(6) for fun, val in [
+                (storage.save_grab_list, ['test']), (storage.save_cookie_jar, [{'name':'a','value':'b'}]),
+                (storage.save_settings, {'a':1}), (storage.save_settings, {'b':2})]]
+            for f in futures:
+                f.result()
+        self.assertEqual(storage.get_grab_list(), ['test'])
+        self.assertEqual(storage.get_cookies(), {'a':'b'})
+        self.assertEqual(storage.get_settings(), {'a':1, 'b':2})
+
+    def test_corruption(self):
+        self.path.write_text('{')
+        self.assertEqual(storage.get_grab_list(), [])
+        self.assertEqual(next(self.path.parent.glob('*.corrupt')).read_text(), '{')
+
+    def test_write_error(self):
+        storage.save_grab_list(['old'])
+        with self.assertRaises(TypeError):
+            storage.save_grab_list([object()])
+        self.assertEqual(storage.get_grab_list(), ['old'])
+        self.assertFalse(list(self.path.parent.glob('*.tmp')))
+
+    def test_html_expired(self):
+        c = CourseClient()
+        resp = Mock(status_code=200, headers={'Content-Type':'text/html'}, url='authserver')
+        resp.json.side_effect = ValueError
+        c.session.request = Mock(return_value=resp)
+        c.renew_session = Mock(return_value=True)
+        self.assertEqual(c.query_yxkc()['code'], -401)
+        self.assertEqual(c.session.request.call_count, 2)
+        self.assertEqual(c.add_course('test')['code'], -401)
+        self.assertEqual(c.session.request.call_count, 3)
+
+    def test_rate_and_timeout(self):
+        c = CourseClient()
+        c.session.request = Mock(side_effect=[Mock(status_code=429), requests.Timeout()])
+        self.assertEqual(c.cancel_course('test')['code'], -429)
+        self.assertEqual(c.add_course('test')['code'], -503)
+
+
+class Routes(Offline):
+    def setUp(self):
+        super().setUp()
+        app = Flask(__name__)
+        app.config.update(TESTING=True, LICENSE_DIR=str(Path(__file__).resolve().parents[1]))
+        app.register_blueprint(web.api)
+        self.http = app.test_client()
+        self.client = Mock(session_id='session')
+        p = patch.object(web, '_make_client', return_value=self.client)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_license(self):
+        with self.http.get('/license') as r:
+            self.assertIn('禁止商业利用', r.get_data(as_text=True))
+
+    def test_query_errors(self):
+        self.client.query_hzkc.return_value = self.client.query_yxkc.return_value = {'code':-401}
+        self.assertEqual(self.http.post('/api/courses/query', json={'pools':['02']}).json['code'], -401)
+        self.assertEqual(self.http.get('/api/courses/selected').json['code'], -401)
+        self.client.query_yxkc.assert_called_once()
+
+    def test_failed_login(self):
+        self.client.check_login.return_value = False
+        with patch.object(session_manager, 'status', return_value={}):
+            self.assertFalse(self.http.get('/api/cookies/check').json['logged_in'])
+
+    def test_repeated_page(self):
+        self.client.query_kxkc.return_value = {'rows':[{'kcrwdm':i} for i in range(50)]}
+        r = self.http.post('/api/courses/query_detail', json={'xklxdm':'02'}).json
+        self.assertTrue(r['partial'])
+        self.assertEqual(r['total'], 50)
+        self.assertEqual(self.client.query_kxkc.call_count, 2)
+
+    def test_single_confirmation(self):
+        self.client.add_course.return_value = {'code':0}
+        self.http.post('/api/courses/add', json={'kcrwdm':'new','confirm':True,'xklxdm':'02'})
+        self.client.add_course.assert_called_once_with('new','',-1,hlct=1,xklxdm='02')
+
+    def test_changed_session(self):
+        for action in ['cancel','add']:
+            r = self.http.post('/api/courses/'+action, json={'kcrwdm':'id','session_id':'another'})
+            self.assertEqual(r.json['code'], -409)
+        self.client.cancel_course.assert_not_called()
+        self.client.add_course.assert_not_called()

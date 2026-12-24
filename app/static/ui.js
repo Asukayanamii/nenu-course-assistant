@@ -17,7 +17,7 @@ function switchPage(name) {
 function showMsg(id, msg, type) {
     const el = document.getElementById(id);
     const colors = {ok:'#16a34a', err:'#dc2626', info:'#2563eb'};
-    el.innerHTML = '<span style="color:' + (colors[type] || '#333') + '">' + msg + '</span>';
+    el.innerHTML = '<span style="color:' + (colors[type] || '#333') + '">' + esc(msg) + '</span>';
     setTimeout(() => el.innerHTML = '', 5000);
 }
 
@@ -298,7 +298,7 @@ async function doSearch() {
 
     try {
         const d = await apiQueryCourses(pools, params);
-        const rows = d.rows || [];
+        const rows = checkedRows(d);
         document.getElementById('search-stat').textContent = '共 ' + rows.length + ' 门';
 
         if (!rows.length) {
@@ -323,8 +323,15 @@ async function doSearch() {
                 + '<tr class="detail-row" id="detail-' + i + '"><td colspan="8"><div class="detail-inner" id="detail-inner-' + i + '"></div></td></tr>';
         }).join('');
     } catch(e) {
-        tb.innerHTML = '<tr><td colspan="7" class="text-center text-red">请求失败: ' + e.message + '</td></tr>';
+        tb.innerHTML = '<tr><td colspan="7" class="text-center text-red">请求失败: ' + esc(e.message) + '</td></tr>';
     }
+}
+
+function checkedRows(d) {
+    if (d.code === -401) setLoginStatus(false);
+    if (d.code !== 0) throw new Error((d.message || '查询失败') +
+        (d.partial ? '（结果不完整，请重新查询）' : ''));
+    return d.rows || [];
 }
 
 function toggleDetail(idx, kcptdm, kcmc, xklxdm) {
@@ -342,7 +349,7 @@ async function loadDetail(idx, kcptdm, kcmc, xklxdm) {
     inner.innerHTML = '<span class="loading"></span> 加载中...';
     try {
         const d = await apiQueryDetail(kcptdm, xklxdm);
-        const rows = d.rows || [];
+        const rows = checkedRows(d);
         stat.textContent = rows.length + ' 个课堂';
         stat.className = 'badge-status ' + (rows.length ? 'badge-success' : 'badge-default');
 
@@ -373,11 +380,11 @@ async function loadDetail(idx, kcptdm, kcmc, xklxdm) {
                 + (hasSlot ? ' <span class="badge-status badge-success">有名额</span>' : ' <span class="badge-status badge-danger">已满</span>')
                 + ' | <span style="color:#666">' + esc((r.xqjc || '').substring(0, 30)) + '</span>'
                 + (inList ? ''
-                    : ' <button class="btn btn-sm btn-success" onclick="addToGrab(\'' + r.kcrwdm + '\',\'' + esc(r.kcmc) + '\',\'' + esc(r.jxbmc || '') + '\',\'' + esc(r.teaxms || '') + '\',' + (r.pkrs || 0) + ',' + (r.jxbrs || 0) + ',\'' + esc((r.xqjc || '').substring(0, 30)) + '\',\'' + (r._xklxdm || xklxdm || '') + '\',\'' + kcptdm + '\')">加入抢课</button>')
+                    : ' <button class="btn btn-sm btn-success" onclick="addToGrab(\'' + r.kcrwdm + '\',\'' + esc(r.kcmc) + '\',\'' + esc(r.jxbmc || '') + '\',\'' + esc(r.teaxms || '') + '\',' + (r.pkrs || 0) + ',' + (r.jxbrs || 0) + ',\'' + esc((r.xqjc || '').substring(0, 30)) + '\',\'' + (r._xklxdm || xklxdm || '') + '\',\'' + kcptdm + '\')">加入任务</button>')
                 + '</div>';
         }).join('');
     } catch(e) {
-        inner.innerHTML = '<span class="text-red">加载失败: ' + e.message + '</span>';
+        inner.innerHTML = '<span class="text-red">加载失败: ' + esc(e.message) + '</span>';
     }
 }
 
@@ -388,7 +395,7 @@ async function loadSelected() {
     tb.innerHTML = '<tr><td colspan="7" class="text-center" style="padding:20px"><span class="loading"></span></td></tr>';
     try {
         const d = await apiQuerySelected();
-        const rows = d.rows || [];
+        const rows = checkedRows(d);
         if (!rows.length) {
             tb.innerHTML = '<tr><td colspan="7" class="text-center text-muted">暂无已选课程</td></tr>';
             return;
@@ -401,19 +408,24 @@ async function loadSelected() {
             + '<td>' + (r.xf || '-') + '</td>'
             + '<td style="font-size:12px">' + esc((r.xqjc || '').substring(0, 30)) + '</td>'
             + '<td style="font-size:12px">' + esc((r.jxcdmcs || '').substring(0, 20)) + '</td>'
-            + '<td><button class="btn btn-sm btn-danger" onclick="doCancel(\'' + r.kcrwdm + '\',\'' + esc(r.kcmc) + '\')">退选</button></td>'
+            + '<td><button class="btn btn-sm btn-danger">退选</button></td>'
             + '</tr>'
         ).join('');
+        tb.querySelectorAll('button').forEach((button, i) => {
+            button.onclick = () => doCancel(rows[i]);
+        });
     } catch(e) {
-        tb.innerHTML = '<tr><td colspan="7" class="text-center text-red">' + e.message + '</td></tr>';
+        tb.innerHTML = '<tr><td colspan="7" class="text-center text-red">' + esc(e.message) + '</td></tr>';
     }
 }
 
-async function doCancel(kcrwdm, kcmc) {
-    if (!confirm('确定退选「' + kcmc + '」?')) return;
+async function doCancel({kcrwdm, kcmc, _xklxdm, jxbdm, jxbmc}) {
+    if (grabRunning || grabPausedByAuth) return alert('请先停止选课任务');
+    if (!confirm('确定退选「' + kcmc + ' · ' + (jxbmc || kcrwdm) + '」?')) return;
     try {
-        const d = await apiCancelCourse(kcrwdm, kcmc);
-        if (d.code >= 0) { alert('退选成功'); loadSelected(); }
+        const d = await apiCancelCourse(kcrwdm, kcmc, _xklxdm, jxbdm);
+        if (d.code === -401) setLoginStatus(false);
+        if (Number.isInteger(d.code) && d.code >= 0) { alert('退选成功'); loadSelected(); }
         else alert(d.message);
     } catch(e) {
         alert('退选失败: ' + e.message);
@@ -441,8 +453,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 恢复频率设置
     const savedReq = localStorage.getItem('grab_req_delay');
     const savedCycle = localStorage.getItem('grab_cycle_delay');
-    if (savedReq !== null) document.getElementById('f-req-delay').value = savedReq;
-    if (savedCycle !== null) document.getElementById('f-cycle-delay').value = savedCycle;
+    readDelay('f-req-delay', savedReq);
+    readDelay('f-cycle-delay', savedCycle);
     const savedSkip = localStorage.getItem('grab_skip_conflict');
     if (savedSkip !== null) document.getElementById('f-skip-conflict').checked = savedSkip === '1';
 

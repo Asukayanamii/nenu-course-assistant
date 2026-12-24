@@ -1,7 +1,8 @@
 [project]
 name = "nenu-course-assistant"
-version = "2.2.0"
-description = "东北师范大学选课辅助系统：图形化查询课程、自动轮询抢课，支持内置浏览器免密维持登录态"
+version = "2.3.0"
+description = "非商业学习与交流项目，演示课程查询、会话管理与任务状态处理"
+license = {file = "LICENSE"}
 readme = "README.md"
 requires-python = ">=3.10"
 

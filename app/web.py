@@ -1,12 +1,18 @@
 """Flask 路由 — API 代理 + 持久化"""
 import time
-from flask import Blueprint, render_template, request, jsonify
+from flask import send_from_directory, current_app, Blueprint, render_template, request, jsonify
 
 from .client import CourseClient, BASE_URL
 from . import storage
 from . import session_manager
 
 api = Blueprint('api', __name__)
+
+
+@api.route('/license')
+def license_text():
+    return send_from_directory(current_app.config['LICENSE_DIR'], 'LICENSE',
+                               mimetype='text/plain')
 
 
 def _make_client():
@@ -82,6 +88,7 @@ def check_login():
     ok = client.check_login()
     cfg = storage.get_config()
     if ok:
+        session_manager.note_success(client)
         session_manager.persist()
     else:
         session_manager.note_failure(client)
@@ -147,9 +154,7 @@ def browser_settings():
     """登录成功后是否自动关闭浏览器窗口（省资源）"""
     data = request.json or {}
     if 'auto_close_browser' in data:
-        settings = storage.get_settings()
-        settings['auto_close_browser'] = bool(data['auto_close_browser'])
-        storage.save_settings(settings)
+        storage.save_settings({'auto_close_browser': bool(data['auto_close_browser'])})
     return jsonify({'code': 0, **session_manager.status()})
 
 
@@ -184,11 +189,52 @@ def get_config():
 
 # ==================== 课程查询 ====================
 
+def _pages(client, pools, query, size, key=None):
+    rows, seen = [], set()
+
+    def failure(code, message):
+        if code == -401:
+            session_manager.note_failure(client)
+        return jsonify(code=code, message=message, rows=rows, total=len(rows),
+                       partial=bool(rows))
+
+    for pool in dict.fromkeys(pools):
+        signatures = set()
+        for page in range(1, 101):
+            result = query(xklxdm=pool, page=page, rows=size)
+            if not isinstance(result, dict):
+                return failure(-502, '分页响应异常')
+            code = result.get('code', 0)
+            if not isinstance(code, int) or code < 0:
+                return failure(code if isinstance(code, int) else -502,
+                               result.get('message') or '查询失败')
+            batch = result.get('rows')
+            if not isinstance(batch, list) or not all(isinstance(r, dict) for r in batch):
+                return failure(-502, '分页数据缺失')
+            signature = tuple(str(r.get('kcrwdm') or r.get('kcptdm') or r.get('kcbh') or r)
+                              for r in batch)
+            if signature in signatures:
+                return failure(-502, '收到重复分页，查询已停止')
+            signatures.add(signature)
+            for row in batch:
+                value = row.get(key) if key else None
+                if value and value in seen:
+                    continue
+                if value:
+                    seen.add(value)
+                rows.append({**row, '_xklxdm': pool})
+            if len(batch) < size:
+                break
+        else:
+            return failure(-502, '超过分页上限，请缩小查询范围')
+    return jsonify(code=0, rows=rows, total=len(rows), session_id=client.session_id)
+
+
 @api.route('/api/courses/query', methods=['POST'])
 def query_courses():
     client = _make_client()
     if not client:
-        return jsonify({'code': -1, 'message': '未登录', 'rows': []})
+        return jsonify({'code': -401, 'message': '未登录', 'rows': []})
 
     data = request.json or {}
     pools = data.get('pools', [])
@@ -201,29 +247,8 @@ def query_courses():
         if val or val == 0:
             params[key] = val
 
-    all_rows = []
-    seen = set()
-    PAGE_ROWS = 60
-    for xklxdm in pools:
-        page = 1
-        while True:
-            result = client.query_hzkc(params=params, page=page, rows=PAGE_ROWS, xklxdm=xklxdm)
-            rows = result.get('rows', [])
-            if not rows:
-                break
-            for row in rows:
-                row['_xklxdm'] = xklxdm
-                kcbh = row.get('kcbh', '')
-                if kcbh and kcbh in seen:
-                    continue
-                if kcbh:
-                    seen.add(kcbh)
-                all_rows.append(row)
-            if len(rows) < PAGE_ROWS:
-                break
-            page += 1
-
-    return jsonify({'code': 0, 'rows': all_rows, 'total': len(all_rows)})
+    return _pages(client, pools, lambda **kw: client.query_hzkc(params=params, **kw),
+                  60, 'kcbh')
 
 
 @api.route('/api/courses/query_detail', methods=['POST'])
@@ -231,7 +256,7 @@ def query_courses():
 def get_available():
     client = _make_client()
     if not client:
-        return jsonify({'code': -1, 'message': '未登录', 'rows': []})
+        return jsonify({'code': -401, 'message': '未登录', 'rows': []})
 
     data = request.json or {}
     kcptdm = data.get('kcptdm', '')
@@ -242,53 +267,17 @@ def get_available():
         if val is not None:
             extra[key] = val
 
-    all_rows = []
-    page = 1
-    PAGE_ROWS = 50
-    while True:
-        result = client.query_kxkc(kcptdm=kcptdm, page=page, rows=PAGE_ROWS, extra_params=extra, xklxdm=xklxdm)
-        rows = result.get('rows', [])
-        if not rows:
-            break
-        for row in rows:
-            row['_xklxdm'] = xklxdm
-            all_rows.append(row)
-        if len(rows) < PAGE_ROWS:
-            break
-        page += 1
-
-    return jsonify({'code': result.get('code', 0), 'rows': all_rows, 'total': len(all_rows)})
+    return _pages(client, [xklxdm],
+                  lambda **kw: client.query_kxkc(kcptdm=kcptdm, extra_params=extra, **kw), 50)
 
 
 @api.route('/api/courses/selected')
 def get_selected():
     client = _make_client()
     if not client:
-        return jsonify({'code': -1, 'message': '未登录', 'rows': []})
+        return jsonify({'code': -401, 'message': '未登录', 'rows': []})
 
-    all_rows = []
-    seen = set()
-    PAGE_ROWS = 50
-    for xklxdm in ['02', '06', '07', '08']:
-        page = 1
-        while True:
-            result = client.query_yxkc(page=page, rows=PAGE_ROWS, xklxdm=xklxdm)
-            rows = result.get('rows', [])
-            if not rows:
-                break
-            for row in rows:
-                kcrwdm = row.get('kcrwdm', '')
-                if kcrwdm and kcrwdm in seen:
-                    continue
-                if kcrwdm:
-                    seen.add(kcrwdm)
-                row['_xklxdm'] = xklxdm
-                all_rows.append(row)
-            if len(rows) < PAGE_ROWS:
-                break
-            page += 1
-
-    return jsonify({'code': 0, 'rows': all_rows, 'total': len(all_rows)})
+    return _pages(client, ['02', '06', '07', '08'], client.query_yxkc, 50, 'kcrwdm')
 
 
 # ==================== 选课 / 退选 ====================
@@ -299,7 +288,7 @@ def add_course():
     xklxdm = data.get('xklxdm') or storage.get_xklxdm()
     client = _make_client()
     if not client:
-        return jsonify({'code': -1, 'message': '未登录'})
+        return jsonify({'code': -401, 'message': '未登录'})
 
     kcrwdm = data.get('kcrwdm', '')
     kcmc = data.get('kcmc', '')
@@ -308,12 +297,12 @@ def add_course():
     if not kcrwdm:
         return jsonify({'code': -1, 'message': '缺少课程任务码'})
 
-    result = client.add_course(kcrwdm, kcmc, qz, xklxdm=xklxdm)
-
-    # 冲突确认
-    if result.get('code') == -2 and data.get('confirm'):
-        result = client.add_course(kcrwdm, kcmc, qz, hlct=1, xklxdm=xklxdm)
-
+    if data.get('session_id') and data['session_id'] != client.session_id:
+        return jsonify(code=-409, message='登录会话已更换，原任务授权已失效')
+    result = client.add_course(kcrwdm, kcmc, qz, hlct=int(data.get('confirm') is True),
+                               xklxdm=xklxdm)
+    if result.get('code') == -401:
+        session_manager.note_failure(client)
     return jsonify(result)
 
 
@@ -323,14 +312,20 @@ def cancel_course():
     xklxdm = data.get('xklxdm') or storage.get_xklxdm()
     client = _make_client()
     if not client:
-        return jsonify({'code': -1, 'message': '未登录'})
+        return jsonify({'code': -401, 'message': '未登录'})
 
+    if not data.get('kcrwdm'):
+        return jsonify(code=-1, message='缺少课程任务码')
+    if data.get('session_id') and data['session_id'] != client.session_id:
+        return jsonify(code=-409, message='登录会话已更换，原任务授权已失效')
     result = client.cancel_course(
         data.get('kcrwdm', ''),
         data.get('jxbdm', ''),
         data.get('kcmc', ''),
         xklxdm=xklxdm,
     )
+    if result.get('code') == -401:
+        session_manager.note_failure(client)
     return jsonify(result)
 
 

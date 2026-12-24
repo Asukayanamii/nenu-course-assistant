@@ -1,7 +1,9 @@
 """JSON 文件持久化存储"""
 import json
 import os
-import shutil
+import tempfile
+import threading
+import uuid
 import sys
 import time
 
@@ -90,30 +92,57 @@ def _migrate_legacy_cookies(flat):
     return classify_cookies(flat or {})
 
 
-def _ensure_file():
-    if not os.path.exists(DATA_DIR):
-        os.makedirs(DATA_DIR, exist_ok=True)
-    if not os.path.exists(DATA_FILE):
-        if os.path.exists(TEMPLATE_FILE):
-            shutil.copy(TEMPLATE_FILE, DATA_FILE)
-        else:
-            with open(DATA_FILE, 'w', encoding='utf-8') as f:
-                json.dump(_default, f, ensure_ascii=False, indent=2)
+_lock = threading.RLock()
+
+
+def _initial():
+    if os.path.isfile(TEMPLATE_FILE):
+        with open(TEMPLATE_FILE, encoding='utf-8') as f:
+            return json.load(f)
+    return json.loads(json.dumps(_default))
 
 
 def load():
-    _ensure_file()
-    try:
-        with open(DATA_FILE, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except (json.JSONDecodeError, FileNotFoundError):
-        return dict(_default)
+    with _lock:
+        try:
+            with open(DATA_FILE, encoding='utf-8') as f:
+                data = json.load(f)
+                if not isinstance(data, dict):
+                    raise ValueError('invalid storage')
+                return data
+        except FileNotFoundError:
+            pass
+        except (ValueError, UnicodeError):
+            # 保留损坏的原文件供本机恢复，备份也含敏感信息。
+            os.replace(DATA_FILE, f'{DATA_FILE}.{uuid.uuid4().hex}.corrupt')
+        data = _initial()
+        save(data)
+        return data
 
 
 def save(data):
-    data['updated_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
-    with open(DATA_FILE, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    with _lock:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        data['updated_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
+        with tempfile.NamedTemporaryFile(mode='w', dir=DATA_DIR, prefix='storage.',
+                                         suffix='.tmp', delete=False, encoding='utf-8') as f:
+            path = f.name
+        try:
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(path, DATA_FILE)
+        finally:
+            if os.path.exists(path):
+                os.unlink(path)
+
+
+def _update(**fields):
+    with _lock:
+        data = load()
+        data.update(fields)
+        save(data)
 
 
 def get_cookies():
@@ -121,9 +150,7 @@ def get_cookies():
 
 
 def save_cookies(cookie_dict):
-    data = load()
-    data['cookies'] = cookie_dict
-    save(data)
+    _update(cookies=cookie_dict)
 
 
 def get_cookie_jar():
@@ -136,15 +163,12 @@ def get_cookie_jar():
 
 def save_cookie_jar(jar):
     """保存多域会话 Cookie，并同步扁平镜像供旧版本读取"""
-    data = load()
-    data['cookie_jar'] = jar
     flat = {}
     for c in jar:
         name = c.get('name')
         if name:
             flat[name] = c.get('value', '')
-    data['cookies'] = flat
-    save(data)
+    _update(cookies=flat, cookie_jar=jar)
 
 
 def get_settings():
@@ -152,9 +176,8 @@ def get_settings():
 
 
 def save_settings(cfg):
-    data = load()
-    data['settings'] = cfg
-    save(data)
+    with _lock:
+        _update(settings={**get_settings(), **cfg})
 
 
 def get_grab_list():
@@ -162,9 +185,7 @@ def get_grab_list():
 
 
 def save_grab_list(items):
-    data = load()
-    data['grab_list'] = items
-    save(data)
+    _update(grab_list=items)
 
 
 def get_config():
@@ -172,9 +193,7 @@ def get_config():
 
 
 def save_config(cfg):
-    data = load()
-    data['config'] = cfg
-    save(data)
+    _update(config=cfg)
 
 
 def get_xklxdm():
@@ -182,6 +201,4 @@ def get_xklxdm():
 
 
 def save_xklxdm(val):
-    data = load()
-    data['xklxdm'] = val
-    save(data)
+    _update(xklxdm=val)
