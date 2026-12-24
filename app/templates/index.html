@@ -137,6 +137,26 @@ table tr:hover td { background: #fafbfc; }
     .form-group { width: 100%; }
     .form-group input,.form-group select { width: 100%; min-width: unset; }
 }
+#review { margin:auto; width:min(640px,94vw); max-height:90dvh; color:#172d4e; border:0; border-radius:16px; box-shadow:0 22px 80px #0b234550; }
+#review[open] { display:flex; flex-direction:column; }
+#review::backdrop { background:#10243d85; backdrop-filter:blur(3px); }
+#review h2 { padding:22px 24px 6px; font-size:21px; }
+#review-note { padding:0 24px 16px; font-size:14px; line-height:1.6; color:#52657b; }
+#review-list { overflow:auto; overscroll-behavior:contain; padding:0 24px; }
+.review-row { display:grid; grid-template-columns:1fr 1fr; gap:18px; padding:16px 0; border-top:1px solid #dae2ec; }
+.review-class { min-width:0; overflow-wrap:anywhere; display:grid; gap:5px; align-content:start; }
+.review-class:only-child { grid-column:1/-1; }
+.review-class small { color:#466284; font-size:13px; }
+.review-class.drop small { color:#a43920; }
+.review-class code { font:600 14px Consolas, monospace; color:#31557d; }
+.review-class span { color:#536377; font-size:13px; }
+#review-risk { font-size:13px; line-height:1.6; background:#fff5e6; color:#87400e; padding:12px 24px; }
+#review form { display:flex; justify-content:flex-end; gap:12px; padding:16px 24px; border-top:1px solid #e3e9f0; }
+#review button:focus-visible { outline:3px solid #699de2; outline-offset:3px; }
+@media(max-width:520px) {
+    .review-row { grid-template-columns:1fr; gap:12px; }
+    #review h2, #review-note, #review-list, #review form, #review-risk { padding-inline:16px; }
+}
 </style>
 </head>
 <body>
@@ -364,7 +384,7 @@ table tr:hover td { background: #fafbfc; }
 <!-- Page 3: Grab -->
 <div id="page-grab" class="page">
     <div class="card">
-        <h3>选课任务 <span class="badge" id="grab-count">0 门</span> <span class="badge">每轮从上往下执行</span></h3>
+        <h3>选课任务 <span class="badge" id="grab-count">0 门</span> <span class="badge">每轮从上往下执行</span> <button class="btn btn-outline btn-sm" id="refresh-previews" onclick="refreshPreviews()">刷新冲突预览</button></h3>
         <p style="color:#1a3a6b;margin-bottom:10px"><strong>本机后台执行</strong>　刷新或关闭网页后任务仍会继续。请先点击「停止」再退出程序。重新打开同一地址可查看进度和最近日志。</p>
         <p class="text-muted" style="margin-bottom:10px">填写相同组名的教学班只选一门，留空则独立处理。已选中任一候选时自动跳过同组其余课程。</p>
         <div style="overflow-x:auto;margin-bottom:12px">
@@ -444,6 +464,16 @@ table tr:hover td { background: #fafbfc; }
 </div>
 
 </main>
+<dialog id="review" aria-labelledby="review-title" aria-describedby="review-note review-risk">
+    <h2 id="review-title"></h2>
+    <p id="review-note"></p>
+    <div id="review-list" tabindex="0"></div>
+    <p id="review-risk"></p>
+    <form method="dialog">
+        <button class="btn btn-outline" value="cancel" autofocus>返回检查</button>
+        <button id="review-accept" class="btn btn-primary" value="accept"></button>
+    </form>
+</dialog>
 
 <script src="/static/state.js"></script>
 <script src="/static/api.js"></script>

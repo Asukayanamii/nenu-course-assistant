@@ -49,7 +49,7 @@ def checked(result):
     code = result.get('code') if isinstance(result, dict) else None
     if type(code) is not int or code in (-502, -503, -409):
         raise Halt('结果不明，请核对官方系统')
-    if code in (-429, 429) or (code < 0 and RATE_LIMIT.search(str(result.get('message', '')))):
+    if code in (-429, 429) or (code < 0 and RATE_LIMIT.search(str(result.get('message') or result.get('msg') or ''))):
         raise Halt('服务限流，请停止操作')
     return code
 
@@ -258,11 +258,13 @@ class Task:
     def enroll(self, c):
         while True:
             code, result = self.add(c)
-            if code >= 0:
-                return '已选上'
-            self.checkpoint()
             if code != -401:
+                self.auth_failures = 0
+                if code >= 0:
+                    return '已选上'
+                self.checkpoint()
                 break
+            self.checkpoint()
             self.auth_failures += 1
             if self.auth_failures > 2:
                 raise Halt('重复登录失败，任务停止')
@@ -281,7 +283,7 @@ class Task:
                 self.checkpoint()
                 self.state = 'running'
                 self.log('原会话恢复，继续未完成任务')
-        msg = str(result.get('message') or '')
+        msg = str(result.get('message') or result.get('msg') or '')
         detail = describe(result)
         time_conflict = '上课时间有冲突' in msg
         attempt = f"第 {self.round} 次尝试 [{c['kcmc']}]"
@@ -420,7 +422,7 @@ class TaskManager:
     def start(self, payload, client):
         with self.lock:
             self.ensure_idle()
-            if self.current and payload.get('previous') != self.current.id:
+            if payload.get('previous') != (self.current.id if self.current else None):
                 raise Busy('其他页面已启动过任务，请核对最新结果')
             task = Task(payload, client)
             task.worker.start()

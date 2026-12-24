@@ -223,7 +223,7 @@ function setLoginStatus(ok, cfg) {
             ['可退选', data?.xkkz?.iscancel ? '是' : '否'],
         ];
         document.getElementById('cfg-grid').innerHTML = items.map(([l, v]) =>
-            '<div class="item"><div class="l">' + l + '</div><div class="v">' + v + '</div></div>'
+            '<div class="item"><div class="l">' + l + '</div><div class="v">' + esc(String(v)) + '</div></div>'
         ).join('');
     } else {
         b.className = 'login-status offline';
@@ -245,7 +245,7 @@ async function loadCombos() {
             if (d.code === 0 && Array.isArray(d.data)) {
                 const sel = document.getElementById(id);
                 sel.innerHTML = '<option value="">(全部)</option>'
-                    + d.data.map(item => '<option value="' + item.dm + '">' + item.mc + '</option>').join('');
+                    + d.data.map(item => '<option value="' + esc(String(item.dm)) + '">' + esc(item.mc) + '</option>').join('');
             }
         } catch(e) { /* ignore */ }
     }
@@ -257,8 +257,8 @@ async function loadWallet() {
         if (d.zxf !== undefined) {
             const box = document.getElementById('wallet-box');
             box.style.display = 'flex';
-            box.innerHTML = '<div class="item"><div class="num">' + (d.zxf || 0) + '</div><div class="l">总</div></div>'
-                + '<div class="item"><div class="num">' + (d.yxxf || 0) + '</div><div class="l">已用</div></div>'
+            box.innerHTML = '<div class="item"><div class="num">' + esc(String(d.zxf || 0)) + '</div><div class="l">总</div></div>'
+                + '<div class="item"><div class="num">' + esc(String(d.yxxf || 0)) + '</div><div class="l">已用</div></div>'
                 + '<div class="item"><div class="num">' + ((d.zxf - d.yxxf) || 0) + '</div><div class="l">可用</div></div>';
         }
     } catch(e) { /* ignore */ }
@@ -266,6 +266,7 @@ async function loadWallet() {
 
 // ---------- Search & Detail ----------
 
+let searchVersion = 0;
 async function doSearch() {
     const pools = [];
     document.querySelectorAll('.pool-cb:checked').forEach(cb => pools.push(cb.value));
@@ -288,12 +289,14 @@ async function doSearch() {
         hasme: document.getElementById('f-hasme').checked ? 1 : 0,
     };
 
+    const version = ++searchVersion;
     const tb = document.getElementById('course-tbody');
     tb.innerHTML = '<tr><td colspan="8" class="text-center" style="padding:30px"><span class="loading"></span> 查询中...</td></tr>';
     document.getElementById('search-stat').textContent = '';
 
     try {
         const d = await apiQueryCourses(pools, params);
+        if (version !== searchVersion) return;
         const rows = checkedRows(d);
         document.getElementById('search-stat').textContent = '共 ' + rows.length + ' 门';
 
@@ -306,19 +309,24 @@ async function doSearch() {
             const kcptdm = c.kcptdm || '';
             const xklxdm = c._xklxdm || '';
             const poolName = POOL_NAMES[xklxdm] || xklxdm;
-            return '<tr onclick="toggleDetail(' + i + ',\'' + kcptdm + '\',\'' + esc(c.kcmc) + '\',\'' + xklxdm + '\')" style="cursor:pointer">'
-                + '<td onclick="event.stopPropagation()"><input type="checkbox" class="chk-course" data-kcptdm="' + kcptdm + '" data-kcmc="' + esc(c.kcmc) + '" data-xklxdm="' + xklxdm + '"></td>'
-                + '<td>' + (c.kcbh || '-') + '</td>'
+            return '<tr data-course-index="' + i + '" style="cursor:pointer">'
+                + '<td onclick="event.stopPropagation()"><input type="checkbox" class="chk-course" data-kcptdm="' + esc(kcptdm) + '" data-kcmc="' + esc(c.kcmc) + '" data-xklxdm="' + esc(xklxdm) + '"></td>'
+                + '<td>' + esc(c.kcbh || '-') + '</td>'
                 + '<td><strong>' + esc(c.kcmc) + '</strong></td>'
                 + '<td>' + esc(c.kkyxmc || '') + '</td>'
-                + '<td><span class="badge-status ' + (xklxdm === '02' || xklxdm === '06' ? 'badge-info' : 'badge-success') + '">' + poolName + '</span></td>'
-                + '<td>' + (c.xf || '-') + '</td>'
+                + '<td><span class="badge-status ' + (xklxdm === '02' || xklxdm === '06' ? 'badge-info' : 'badge-success') + '">' + esc(poolName) + '</span></td>'
+                + '<td>' + esc(c.xf || '-') + '</td>'
                 + '<td><span class="badge-status badge-default" id="stat-' + i + '">点击展开</span></td>'
                 + '<td><span class="text-muted" style="font-size:12px">点击行展开</span></td>'
                 + '</tr>'
                 + '<tr class="detail-row" id="detail-' + i + '"><td colspan="8"><div class="detail-inner" id="detail-inner-' + i + '"></div></td></tr>';
         }).join('');
+        tb.querySelectorAll('[data-course-index]').forEach((row, index) => {
+            const c = rows[index];
+            row.onclick = () => toggleDetail(index, c.kcptdm, c.kcmc, c._xklxdm);
+        });
     } catch(e) {
+        if (version !== searchVersion) return;
         tb.innerHTML = '<tr><td colspan="7" class="text-center text-red">请求失败: ' + esc(e.message) + '</td></tr>';
     }
 }
@@ -366,14 +374,14 @@ async function loadDetail(idx, kcptdm, kcmc, xklxdm) {
                         + ' data-kcmc="' + esc(r.kcmc) + '"'
                         + ' data-jxbmc="' + esc(r.jxbmc || '') + '"'
                         + ' data-teaxms="' + esc(r.teaxms || '') + '"'
-                        + ' data-pkrs="' + (r.pkrs || 0) + '"'
-                        + ' data-jxbrs="' + (r.jxbrs || 0) + '"'
+                        + ' data-pkrs="' + (parseInt(r.pkrs) || 0) + '"'
+                        + ' data-jxbrs="' + (parseInt(r.jxbrs) || 0) + '"'
                         + ' data-xqjc="' + esc(r.xqjc || '') + '"'
-                        + ' data-xklxdm="' + (r._xklxdm || xklxdm || '') + '"'
-                        + ' data-kcptdm="' + kcptdm + '">')
+                        + ' data-xklxdm="' + esc(r._xklxdm || xklxdm || '') + '"'
+                        + ' data-kcptdm="' + esc(kcptdm) + '">')
                 + '<strong>' + esc(r.jxbmc || '') + '</strong>'
                 + ' | ' + esc(r.teaxms || '')
-                + ' | ' + (r.pkrs || '?') + '/' + (r.jxbrs || '?')
+                + ' | ' + esc(String(r.pkrs ?? '?')) + '/' + esc(String(r.jxbrs ?? '?'))
                 + (hasSlot ? ' <span class="badge-status badge-success">有名额</span>' : ' <span class="badge-status badge-danger">已满</span>')
                 + ' | <span style="color:#666">' + esc(r.xqjc || '') + '</span>'
                 + (inList ? ''
@@ -392,11 +400,15 @@ async function loadDetail(idx, kcptdm, kcmc, xklxdm) {
 
 // ---------- Selected Courses ----------
 
+let selectedVersion = 0;
+let cancelling = false;
 async function loadSelected() {
+    const version = ++selectedVersion;
     const tb = document.getElementById('selected-tbody');
     tb.innerHTML = '<tr><td colspan="7" class="text-center" style="padding:20px"><span class="loading"></span></td></tr>';
     try {
         const d = await apiQuerySelected();
+        if (version !== selectedVersion) return;
         const rows = checkedRows(d);
         if (!rows.length) {
             tb.innerHTML = '<tr><td colspan="7" class="text-center text-muted">暂无已选课程</td></tr>';
@@ -407,30 +419,41 @@ async function loadSelected() {
             + '<td><strong>' + esc(r.kcmc) + '</strong></td>'
             + '<td>' + esc(r.teaxms || '') + '</td>'
             + '<td>' + esc(r.jxbmc || '') + '</td>'
-            + '<td>' + (r.xf || '-') + '</td>'
+            + '<td>' + esc(r.xf || '-') + '</td>'
             + '<td style="font-size:12px">' + esc(r.xqjc || '') + '</td>'
             + '<td style="font-size:12px">' + esc((r.jxcdmcs || '').substring(0, 20)) + '</td>'
             + '<td><button class="btn btn-sm btn-danger">退选</button></td>'
             + '</tr>'
         ).join('');
         tb.querySelectorAll('button').forEach((button, i) => {
-            button.onclick = () => doCancel(rows[i]);
+            button.onclick = () => doCancel(rows[i], d.session_id);
         });
     } catch(e) {
+        if (version !== selectedVersion) return;
         tb.innerHTML = '<tr><td colspan="7" class="text-center text-red">' + esc(e.message) + '</td></tr>';
     }
 }
 
-async function doCancel({kcrwdm, kcmc, _xklxdm, jxbdm, jxbmc}) {
-    if (grabRunning) return alert('请先停止选课任务');
-    if (!confirm('确定退选「' + kcmc + ' · ' + (jxbmc || kcrwdm) + '」?')) return;
+async function doCancel(course, sessionId) {
+    if (cancelling) return;
+    if (grabRunning || commandPending) return showTmpMsg('请先停止选课任务');
+    if (!sessionId) return showTmpMsg('无法核对会话，请刷新已选课程');
+    cancelling = true;
     try {
-        const d = await apiCancelCourse(kcrwdm, kcmc, _xklxdm, jxbdm);
+        if (!await reviewAction('核对退选教学班', '请核对课程名称、教师和编号。',
+                [[reviewClass(course, '拟退选', true)]], '手动退选后不会自动补回，原名额可能丢失。', '确认退选', true)) return;
+        const {kcrwdm, kcmc, _xklxdm, jxbdm} = course;
+        const d = await apiCancelCourse(kcrwdm, kcmc, _xklxdm, jxbdm, sessionId);
         if (d.code === -401) setLoginStatus(false);
-        if (Number.isInteger(d.code) && d.code >= 0) { alert('退选成功'); loadSelected(); }
-        else alert(d.message);
-    } catch(e) {
-        alert('退选失败: ' + e.message);
+        if (Number.isInteger(d.code) && d.code >= 0) {
+            showTmpMsg('退选成功');
+            await loadSelected();
+            refreshPreviews();
+        } else showTmpMsg(d.message || '退选未确认，请核对结果');
+    } catch {
+        showTmpMsg('退选结果未知，请先核对已选课程');
+    } finally {
+        cancelling = false;
     }
 }
 
