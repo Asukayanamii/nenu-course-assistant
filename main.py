@@ -61,7 +61,7 @@ def find_free_port(start=5000):
     return None
 
 
-APP_VERSION = 'v3.0.0'
+APP_VERSION = 'v3.0.1'
 
 
 if __name__ == '__main__':

@@ -6,15 +6,20 @@ import time
 import uuid
 from collections import deque
 from copy import deepcopy
+from dataclasses import dataclass
 from functools import wraps
 
 from . import session_manager, storage
 from .pagination import pages, POOLS
 
-MAX_ROUNDS = 10
 ACTIVE = {'waiting', 'running', 'paused', 'stopping'}
-FULL = re.compile('已满|满额|余量不足|无余量|名额不足|人数已达')
+RATE_LIMIT = re.compile(r'限流|过于?频繁|请求过多|访问频率过高|too many requests', re.I)
 CONFLICT = re.compile(r'与\s*您的《([^》]+)》上课时间有冲突')
+
+
+@dataclass(frozen=True)
+class Retry:
+    reason: str
 
 
 class Busy(Exception):
@@ -32,8 +37,10 @@ def label(course):
 
 def checked(result):
     code = result.get('code') if isinstance(result, dict) else None
-    if type(code) is not int or code in (-429, -502, -503, -409):
-        raise Halt('服务限流，请停止操作' if code == -429 else '结果不明，请核对官方系统')
+    if type(code) is not int or code in (-502, -503, -409):
+        raise Halt('结果不明，请核对官方系统')
+    if code in (-429, 429) or (code < 0 and RATE_LIMIT.search(str(result.get('message', '')))):
+        raise Halt('服务限流，请停止操作')
     return code
 
 
@@ -82,8 +89,9 @@ class Task:
         now = time.time() * 1000
         if type(self.start_at) is not int or (self.start_at and not now < self.start_at <= now + 86400000):
             raise ValueError('请设置未来 24 小时内的时间')
-        self.delay = self._delay(payload.get('delay', 3000), 2000, 10000)
-        self.cycle = self._delay(payload.get('cycle', 10000), 5000, 30000)
+        self.delay = self._delay(payload.get('delay', 200), 10000)
+        # v2.2.0 的轮次间隔为 parseInt(value) || 300，选课间隔则允许 0。
+        self.cycle = self._delay(payload.get('cycle', 300), 30000) or 0.3
         self.id = uuid.uuid4().hex
         self.lock = threading.RLock()
         self.cancel = threading.Event()
@@ -97,10 +105,10 @@ class Task:
         self.worker = threading.Thread(target=self.run, daemon=True, name='course-task')
 
     @staticmethod
-    def _delay(ms, low, high):
-        if type(ms) is not int:
-            raise ValueError('间隔须为整数毫秒')
-        return max(low, min(ms, high)) / 1000
+    def _delay(ms, high):
+        if type(ms) is not int or not 0 <= ms <= high:
+            raise ValueError(f'间隔须为 0 至 {high} 之间的整数毫秒')
+        return ms / 1000
 
     def active(self):
         with self.lock:
@@ -164,23 +172,23 @@ class Task:
     def replace(self, c, message):
         old = self.pairs.get(c['kcrwdm'])
         if not old or CONFLICT.findall(message) != [old.get('kcmc')] or not c.get('kcptdm'):
-            return '冲突与授权不符，已跳过'
+            return Retry('冲突与授权不符，未退课')
         selected = self.selected()
         if any(r.get('kcrwdm') == c['kcrwdm'] for r in selected):
             return '已选上'
         matches = [r for r in selected if r.get('kcmc') == old['kcmc']]
         if len(matches) != 1 or any(matches[0].get(k) != old.get(k)
                                     for k in ('kcrwdm', '_xklxdm', 'jxbdm')):
-            return '原课不唯一或已变化'
+            return Retry('原课不唯一或已变化，未退课')
         current = matches[0]
         rows = self.query([c.get('xklxdm') or self.client.xklxdm],
                           lambda **kw: self.client.query_kxkc(kcptdm=c['kcptdm'], **kw))
         targets = [r for r in rows if r.get('kcrwdm') == c['kcrwdm']]
         if len(targets) != 1 or targets[0].get('kcmc') != c.get('kcmc'):
-            return '目标教学班已变化'
+            return Retry('目标教学班已变化，未退课')
         count, capacity = (str(targets[0].get(k)) for k in ('jxbrs', 'pkrs'))
         if not count.isdecimal() or not capacity.isdecimal() or int(count) >= int(capacity):
-            return '等待下一轮'
+            return Retry('目标课暂无余量')
         self.log('尝试退选 ' + label(current), 'warn')
         self.checkpoint()
         result = self.client.cancel_course(current['kcrwdm'], current.get('jxbdm', ''),
@@ -237,10 +245,12 @@ class Task:
                 self.state = 'running'
                 self.log('原会话恢复，继续未完成任务')
         if code == -2 or '上课时间有冲突' in msg:
-            return '已跳过冲突' if self.skip else self.replace(c, msg)
-        if FULL.search(msg):
-            return '等待下一轮'
-        return '未选入 · ' + (msg[:160] or str(code))
+            if self.skip:
+                return '已跳过冲突'
+            if c['kcrwdm'] in self.pairs:
+                return self.replace(c, msg)
+            return Retry('时间冲突，未指定原课，不退课')
+        return Retry(msg[:160] or f'选课返回 {code}')
 
     def execute(self):
         self.checkpoint()
@@ -260,8 +270,12 @@ class Task:
         with self.lock:
             self.checkpoint()
             self.state = 'running'
-            self.log(f'后台任务启动，共 {len(queue)} 个教学班')
-        for number in range(1, MAX_ROUNDS + 1):
+            policy = '跳过冲突' if self.skip else '冲突重试，仅替换已授权配对'
+            self.log(f'后台任务启动，共 {len(queue)} 个教学班 · 选课间隔 {round(self.delay*1000)} ms'
+                     f' · 轮次间隔 {round(self.cycle*1000)} ms · {policy}')
+        number = 0
+        while queue:
+            number += 1
             retry = []
             submitted = False
             for c in queue:
@@ -269,13 +283,18 @@ class Task:
                 if c.get('group') in groups:
                     self.mark(c, '同组已选')
                     continue
-                if submitted:
+                if submitted and self.delay:
                     self.wait(self.delay)
                 submitted = True
                 with self.lock:
                     self.round = number
                     self.mark(c, f'第 {number} 轮')
                 result = self.enroll(c)
+                if isinstance(result, Retry):
+                    retry.append(c)
+                    self.mark(c, '等待下一轮')
+                    self.log(f'{label(c)} · {result.reason}，等待下一轮', 'warn')
+                    continue
                 self.mark(c, result)
                 if result == '已选上':
                     with self.lock:
@@ -285,21 +304,18 @@ class Task:
                         groups.add(c['group'])
                 else:
                     self.log(label(c) + ' · ' + result, 'warn')
-                    if result == '等待下一轮':
-                        retry.append(c)
             queue = []
             for c in retry:
                 if c.get('group') in groups:
                     self.mark(c, '同组已选')
                 else:
                     queue.append(c)
-            if not queue:
-                return '任务结束'
-            if number < MAX_ROUNDS:
+            if queue:
+                # 旧版在最后一门提交后也等待选课间隔，再等待轮次间隔。
+                if self.delay:
+                    self.wait(self.delay)
                 self.wait(self.cycle)
-        for c in queue:
-            self.mark(c, '达到上限，未选入')
-        return '已到轮次上限'
+        return '任务结束'
 
     def run(self):
         state, reason = 'failed', '任务异常，请核对官方系统'

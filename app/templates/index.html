@@ -372,20 +372,21 @@ table tr:hover td { background: #fafbfc; }
         </div>
         <div class="form-row" style="margin-bottom:8px">
             <div class="form-group">
-                <label>选课间隔 (同一轮内每门课之间, ms)</label>
-                <input id="f-req-delay" type="number" min="2000" max="10000" step="500" value="3000" style="width:120px">
+                <label for="f-req-delay">选课间隔（每门课后，毫秒）</label>
+                <input id="f-req-delay" type="number" min="0" max="10000" step="50" value="200" style="width:120px">
             </div>
             <div class="form-group">
-                <label>轮次间隔 (每轮之间, ms)</label>
-                <input id="f-cycle-delay" type="number" min="5000" max="30000" step="500" value="10000" style="width:120px">
+                <label for="f-cycle-delay">轮次间隔（每轮额外等待，毫秒）</label>
+                <input id="f-cycle-delay" type="number" min="0" max="30000" step="50" value="300" style="width:120px">
             </div>
+            <button class="btn btn-sm btn-outline" id="reset-delays" onclick="resetDelays()">恢复默认间隔</button>
             <div class="toggle-wrap" style="padding-top:18px">
                 <label class="toggle">
                     <input type="checkbox" id="f-skip-conflict" checked>
                     <span class="slider"></span>
                 </label>
                 <span class="toggle-label">跳过时间冲突</span>
-                <span class="toggle-hint">开启时优先跳过，不替换</span>
+                <span class="toggle-hint">关闭后未配对的冲突课进入下一轮</span>
             </div>
         </div>
         <div class="form-row" style="margin-bottom:8px">
@@ -397,7 +398,8 @@ table tr:hover td { background: #fafbfc; }
             <button class="btn btn-sm btn-outline" id="notify-toggle" aria-pressed="false" onclick="toggleNotifications()">开启桌面通知</button>
         </div>
         <p class="text-muted" style="margin-bottom:6px">设置时间后点击开始任务。电脑需保持唤醒，超过预定时间 60 秒不再启动。</p>
-        <p class="text-muted" style="margin-bottom:10px">每次最多 10 轮。关闭跳过冲突并指定原课后，启动时统一确认替换。替换会先退课，无法保证原名额可恢复。停止不会撤销已提交的请求。</p>
+        <p class="text-muted" style="margin-bottom:10px">轮末两种间隔相加。轮次间隔填 0 时按 300 毫秒执行。普通失败将持续重试，可随时停止。</p>
+        <p class="text-muted" style="margin-bottom:10px">关闭跳过冲突并指定原课后，启动时统一确认替换。替换会先退课，无法保证原名额可恢复。停止不会撤销已提交的请求。</p>
         <div class="toolbar">
             <button class="btn btn-success" id="btn-grab-start" disabled onclick="startGrab()">开始任务</button>
             <button class="btn btn-danger" id="btn-grab-stop" onclick="stopGrab()" disabled>停止</button>

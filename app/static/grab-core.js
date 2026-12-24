@@ -195,11 +195,26 @@ let commandPending = false;
 let requestGeneration = 0;
 let lastLog = 0;
 
+function resetDelays() {
+    if (grabRunning || commandPending) return;
+    for (const [id, key] of [['f-req-delay', 'grab_req_delay'], ['f-cycle-delay', 'grab_cycle_delay']]) {
+        const field = document.getElementById(id);
+        field.value = field.defaultValue;
+        localStorage.removeItem(key);
+    }
+}
+
 function readDelay(id, saved) {
     const field = document.getElementById(id);
-    const n = Number(saved ?? field.value);
-    field.value = Math.max(Number(field.min), Math.min(Number(field.max), n || Number(field.defaultValue)));
-    return Number(field.value);
+    const raw = saved ?? field.value;
+    const n = raw === '' ? Number(field.defaultValue) : Number(raw);
+    if (!Number.isInteger(n) || n < 0 || n > Number(field.max)) {
+        if (saved != null) return Number(field.defaultValue);
+        throw new Error('间隔须为 0 至 ' + field.max + ' 之间的整数毫秒');
+    }
+    const value = id === 'f-cycle-delay' && n === 0 ? 300 : n;
+    field.value = value;
+    return value;
 }
 
 function taskStatus(course, text, cls = 'text-muted') {
@@ -239,7 +254,7 @@ function controls(message) {
     const stop = document.getElementById('background-stop');
     stop.hidden = !grabRunning;
     stop.disabled = document.getElementById('btn-grab-stop').disabled;
-    document.querySelectorAll('#clear-start, #grab-tbody button, #grab-tbody select, #page-grab input')
+    document.querySelectorAll('#reset-delays, #clear-start, #grab-tbody button, #grab-tbody select, #page-grab input')
         .forEach(el => el.disabled = busy || el.hasAttribute('data-edge'));
 }
 
@@ -251,6 +266,13 @@ async function startGrab() {
     if (!timeField.validity.valid || !Number.isFinite(startAt) ||
         (timeField.value && (startAt <= Date.now() || startAt - Date.now() > 86400000))) {
         return alert('请选择未来 24 小时内的本机时间，或清空时间立即执行');
+    }
+    let delay, cycle;
+    try {
+        delay = readDelay('f-req-delay');
+        cycle = readDelay('f-cycle-delay');
+    } catch (error) {
+        return alert(error.message);
     }
     const skipConflicts = document.getElementById('f-skip-conflict').checked;
     const authorized = skipConflicts ? new Map() : new Map(replacements);
@@ -268,8 +290,6 @@ async function startGrab() {
         if (!confirm('仅授权本次任务以下配对。退课有丢失名额的风险，改选失败时将尝试补回原课，无法保证成功。\n\n' +
                      pairs.join('\n\n') + '\n\n确认启动？')) return;
     }
-    const delay = readDelay('f-req-delay');
-    const cycle = readDelay('f-cycle-delay');
     localStorage.setItem('grab_req_delay', delay);
     localStorage.setItem('grab_cycle_delay', cycle);
     localStorage.setItem('grab_skip_conflict', skipConflicts ? '1' : '0');

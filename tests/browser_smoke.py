@@ -78,6 +78,16 @@ def interact(url, writes, dialogs, errors, entered, release):
                 constructor(title, options) { messages.push(options.body); }
             };
         }''')
+        assert page.input_value('#f-req-delay') == '200'
+        assert page.input_value('#f-cycle-delay') == '300'
+        page.fill('#f-req-delay', '2000')
+        page.fill('#f-cycle-delay', '5000')
+        page.click('#reset-delays')
+        assert page.input_value('#f-req-delay') == '200'
+        assert page.input_value('#f-cycle-delay') == '300'
+        page.fill('#f-req-delay', '150')
+        page.fill('#f-cycle-delay', '450')
+        page.locator('#page-grab .toggle').click()
         page.click('#notify-toggle')
         assert page.locator('#notify-toggle').get_attribute('aria-pressed') == 'true'
         assert page.get_by_role('button', name='上移').first.is_disabled()
@@ -95,8 +105,12 @@ def interact(url, writes, dialogs, errors, entered, release):
             document.querySelector('#start-at').value =
                 new Date(t - t.getTimezoneOffset()*60000).toISOString().slice(0,19);
         }''')
-        page.click('#btn-grab-start')
+        with page.expect_response('**/api/task/start') as started:
+            page.click('#btn-grab-start')
+        state = started.value.json()
+        assert (state['delay'], state['cycle'], state['skip']) == (150, 450, False)
         page.locator('#grab-state', has_text='等待启动').wait_for()
+        assert page.locator('#reset-delays').is_disabled()
         page.reload()
         page.locator('#background-state', has_text='等待启动').wait_for()
         page.click('#background-task .btn-outline')
@@ -106,7 +120,9 @@ def interact(url, writes, dialogs, errors, entered, release):
         page.locator('#grab-state', has_text='任务已停止').wait_for()
         assert not writes
         page.click('#clear-start')
-        page.locator('#page-grab .toggle').click()
+        assert page.input_value('#f-req-delay') == '150'
+        assert page.input_value('#f-cycle-delay') == '450'
+        assert not page.is_checked('#f-skip-conflict')
         page.get_by_role('button', name='指定原课').click()
         page.select_option('#grab-tbody select', '0')
         page.click('#btn-grab-start')
