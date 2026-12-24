@@ -51,6 +51,7 @@ async function chooseReplacement(i, button) {
         const options = checkedRows(data).filter(c => c.kcrwdm && c.kcrwdm !== target.kcrwdm);
         if (!button.isConnected || grabRunning || grabPausedByAuth) return;
         if (!options.length) return alert('没有可配对的已选课程');
+        if (!data.session_id) return alert('未能核对会话，请刷新后重试');
         const select = document.createElement('select');
         select.style.maxWidth = '220px';
         select.add(new Option('请选择允许退选的原课', ''));
@@ -154,7 +155,7 @@ function renderGrabList() {
     const tb = document.getElementById('grab-tbody');
     document.getElementById('grab-count').textContent = grabCourses.length + ' 门';
     if (!grabCourses.length) {
-        tb.innerHTML = '<tr><td colspan="7" class="text-center text-muted">暂无课程</td></tr>';
+        tb.innerHTML = '<tr><td colspan="8" class="text-center text-muted">暂无课程</td></tr>';
         return;
     }
     let h = '';
@@ -169,6 +170,8 @@ function renderGrabList() {
             + '<td>' + (poolName ? '<span class="badge-status badge-info">' + esc(poolName) + '</span>' : '') + '</td>'
             + '<td>' + (g.pkrs || '?') + '/' + (g.jxbrs || '?') + ' '
             + (hasSlot ? '<span class="badge-status badge-success">有名额</span>' : '<span class="badge-status badge-danger">已满</span>') + '</td>'
+            + '<td><input aria-label="候选组" maxlength="24" style="width:86px" placeholder="独立" value="'
+            + esc(g.group) + '" onchange="setGroup(' + i + ', this)"></td>'
             + '<td><button class="btn btn-sm btn-outline" onclick="chooseReplacement(' + i + ', this)">'
             + (original ? '取消配对 · ' + esc(courseLabel(original)) : '指定原课') + '</button></td>'
             + '<td style="white-space:nowrap">'
@@ -243,16 +246,30 @@ function controls(message) {
     document.getElementById('btn-grab-start').disabled = busy;
     document.getElementById('btn-grab-stop').disabled = !busy;
     document.getElementById('grab-state').textContent = message;
-    document.querySelectorAll('#grab-tbody button, #grab-tbody select, #page-grab input')
+    document.querySelectorAll('#clear-start, #grab-tbody button, #grab-tbody select, #page-grab input')
         .forEach(el => el.disabled = busy || el.hasAttribute('data-edge'));
 }
 
 function startGrab() {
     if (grabRunning || grabPausedByAuth || addingBatch) return;
     if (!grabCourses.length) return alert('请先加入课程');
+    const timeField = document.getElementById('start-at');
+    const startAt = timeField.value ? new Date(timeField.value).getTime() : 0;
+    if (!timeField.validity.valid || !Number.isFinite(startAt) ||
+        (timeField.value && (startAt <= Date.now() || startAt - Date.now() > 86400000))) {
+        return alert('请选择未来 24 小时内的本机时间，或清空时间立即执行');
+    }
     skipConflicts = document.getElementById('f-skip-conflict').checked;
     authorized = skipConflicts ? new Map() : new Map(replacements);
     if (authorized.size) {
+        const before = [...authorized.values()].map(o => o.kcrwdm);
+        if (new Set(before).size !== before.length) {
+            return alert('同一门原课只能授权给一个目标，以免反复退选');
+        }
+        const targets = new Set(grabCourses.map(c => c.kcrwdm));
+        if ([...authorized.values()].some(old => targets.has(old.kcrwdm))) {
+            return alert('原课同时在任务列表内，请先移除原课或取消配对');
+        }
         const pairs = grabCourses.filter(c => authorized.has(c.kcrwdm))
             .map(c => '退选 ' + courseLabel(authorized.get(c.kcrwdm)) + '\n改选 ' + courseLabel(c));
         if (!confirm('仅授权本次任务以下配对。退课有丢失名额的风险，改选失败时将尝试补回原课，无法保证成功。\n\n' +
@@ -268,8 +285,9 @@ function startGrab() {
     document.getElementById('progress-card').style.display = 'block';
     document.getElementById('status-log').replaceChildren();
     initProgress();
-    addLog('info', '任务启动，共 ' + grabQueue.length + ' 个教学班');
-    return runGrabCycle();
+    taskSession = null;
+    addLog('info', '已创建任务，共 ' + grabQueue.length + ' 个教学班');
+    return runGrabCycle(startAt);
 }
 
 function stopGrab() {
@@ -289,7 +307,7 @@ function resumeGrabIfPaused() {
     return runGrabCycle();
 }
 
-async function runGrabCycle() {
+async function runGrabCycle(startAt = 0) {
     grabRunning = true;
     grabController = new AbortController();
     const signal = grabController.signal;
@@ -300,6 +318,29 @@ async function runGrabCycle() {
         localStorage.setItem('grab_req_delay', req);
         localStorage.setItem('grab_cycle_delay', cycle);
         localStorage.setItem('grab_skip_conflict', skipConflicts ? '1' : '0');
+        if (startAt) {
+            const state = await apiSessionStatus();
+            if (signal.aborted) return;
+            if (!state.session_id) throw new Error('请先登录再设置定时任务');
+            taskSession = state.session_id;
+            const when = new Date(startAt).toLocaleString();
+            controls('等待启动 · ' + when);
+            addLog('info', '定时启动 · ' + when);
+            await waitForStart(startAt, signal);
+            if (signal.aborted) return;
+            controls('任务进行中');
+        }
+        if (grabQueue.some(c => c.group) || nextRound.some(c => c.group)) {
+            const data = await apiQuerySelected(signal);
+            if (signal.aborted) return;
+            const rows = checkedRows(data);
+            if (!data.session_id || (taskSession && taskSession !== data.session_id)) {
+                throw new Error('会话已改变，请重新确认任务');
+            }
+            taskSession = data.session_id;
+            excludeSelectedGroups(rows);
+        }
+        if (startAt && Date.now() - startAt > 60000) throw new Error('错过启动时间，未提交');
         while (!grabStop && grabQueue.length) {
             const c = grabQueue[0];
             taskStatus(c, '第 ' + grabAttempt + ' 轮');
@@ -326,6 +367,8 @@ async function runGrabCycle() {
                 grabSucceeded.push(c);
                 taskStatus(c, '已选上', 'text-green');
                 addLog('ok', '选课成功 · ' + courseLabel(c));
+                notifyTask('成功选入一门课程，请核对结果');
+                if (c.group) dropAlternatives(new Set([c.group]));
             } else if (outcome === 'retry') {
                 nextRound.push(c);
                 taskStatus(c, '等待下一轮');
@@ -357,6 +400,7 @@ async function runGrabCycle() {
 function finishGrab() {
     if (grabPausedByAuth) {
         controls('登录失效，已暂停');
+        notifyTask('登录失效，任务已暂停');
         addLog('warn', '登录恢复后继续，可按停止取消');
         return;
     }
@@ -364,6 +408,7 @@ function finishGrab() {
     for (const c of [...grabQueue, ...nextRound]) taskStatus(c, '未完成，请核对', 'text-orange');
     authorized.clear();
     controls(reason);
+    notifyTask(reason + '，成功 ' + grabSucceeded.length + ' 门，请核对结果');
     addLog('info', reason + '，成功 ' + grabSucceeded.length + '，跳过 ' + grabSkipped.length);
 }
 
@@ -376,8 +421,10 @@ function requireResult(data) {
 
 async function attemptEnroll(c, signal) {
     if (signal.aborted) return 'stop';
+    const pairSession = authorized.get(c.kcrwdm)?.session_id;
+    if (pairSession && taskSession && pairSession !== taskSession) throw new Error('替换授权已失效');
     const d = requireResult(await apiAddCourse(c.kcrwdm, c.kcmc, c.xklxdm, false,
-                                             authorized.get(c.kcrwdm)?.session_id));
+                                             pairSession || taskSession));
     if (d.code >= 0) return 'success';
     if (signal.aborted) return 'stop';
     if (d.code === -401) return 'auth';
@@ -453,5 +500,71 @@ async function attemptReplace(c, message, signal) {
         return 'stop';
     } finally {
         if (signal.aborted) addLog('warn', '已发出退选请求，请立即核对原课和目标课');
+    }
+}
+
+let notificationsEnabled = false;
+let taskSession = null;
+
+async function toggleNotifications() {
+    const button = document.getElementById('notify-toggle');
+    try {
+        if (!notificationsEnabled) {
+            if (!('Notification' in window) || await Notification.requestPermission() !== 'granted') {
+                return showTmpMsg('桌面通知不可用或未获许可，任务仍可正常运行');
+            }
+        }
+        notificationsEnabled = !notificationsEnabled;
+        button.setAttribute('aria-pressed', String(notificationsEnabled));
+        button.textContent = notificationsEnabled ? '关闭桌面通知' : '开启桌面通知';
+    } catch {
+        showTmpMsg('无法申请通知权限，请检查浏览器设置');
+    }
+}
+
+function notifyTask(body) {
+    if (!notificationsEnabled) return;
+    try {
+        new Notification('NENU 选课辅助', {body, silent:true});
+    } catch {
+        addLog('warn', '桌面通知发送失败，请查看页面进度');
+    }
+}
+
+async function waitForStart(startAt, signal) {
+    while (!signal.aborted && Date.now() < startAt) {
+        await waitOrStop(Math.min(30000, startAt - Date.now()), signal);
+    }
+    if (!signal.aborted && Date.now() - startAt > 60000) throw new Error('错过启动时间，未提交');
+}
+
+function setGroup(index, field) {
+    if (grabRunning || grabPausedByAuth) return;
+    field.value = field.value.trim();
+    grabCourses[index].group = field.value;
+    return apiSaveGrabList(grabCourses);
+}
+
+// 本轮尚未处理的候选和已排入下一轮的候选都必须移除。
+function dropAlternatives(groups) {
+    function keep(c) {
+        if (!c.group || !groups.has(c.group)) return true;
+        taskStatus(c, '同组已选', 'text-orange');
+        grabSkipped.push(c);
+        addLog('info', '同组已有课程，跳过 ' + courseLabel(c));
+        return false;
+    }
+    grabQueue = grabQueue.filter(keep);
+    nextRound = nextRound.filter(keep);
+}
+
+function excludeSelectedGroups(rows) {
+    const ids = new Set(rows.map(r => r.kcrwdm));
+    const groups = new Set(grabCourses.filter(c => c.group && ids.has(c.kcrwdm)).map(c => c.group));
+    if (groups.size) dropAlternatives(groups);
+    if (!grabQueue.length && nextRound.length && grabAttempt < MAX_ROUNDS) {
+        grabQueue = nextRound;
+        nextRound = [];
+        grabAttempt++;
     }
 }

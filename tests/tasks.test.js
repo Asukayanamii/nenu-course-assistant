@@ -95,3 +95,58 @@ test('重试轮数受限', async () => {
     await t.eval('grabQueue=[target];grabAttempt=1;attemptEnroll=async()=>{writes.push(1);return "retry"};runGrabCycle()');
     assert.equal(t.writes.length, 10);
 });
+
+test('同组成功移除本轮及下一轮候选，独立课程保留', async () => {
+    const t = runtime();
+    await t.eval(`
+        grabCourses = ['a','b','c','d'].map(kcrwdm=>({kcrwdm, group:kcrwdm==='d'?'':'一组'}));
+        grabQueue = [...grabCourses];
+        grabAttempt = 1;
+        attemptEnroll = async c=>{writes.push(c.kcrwdm);return c.kcrwdm==='a'?'retry':'success'};
+        runGrabCycle()
+    `);
+    assert.deepEqual(t.writes, ['a','b','d']);
+    assert.equal(t.eval('nextRound.length'), 0);
+});
+test('启动时已选候选组不重复提交', async () => {
+    const t = runtime();
+    await t.eval(`
+        grabCourses = [original,target].map(c=>({...c,group:'选一'}));
+        grabQueue = [...grabCourses];
+        runGrabCycle()
+    `);
+    assert.deepEqual(t.writes, []);
+    assert.equal(t.eval('grabSkipped.length'), 2);
+});
+test('候选组检查失败不提交', async () => {
+    const t = runtime();
+    await t.eval(`
+        grabQueue=[{...target,group:'a'}];
+        apiQuerySelected=async()=>({code:-429});
+        runGrabCycle()
+    `);
+    assert.deepEqual(t.writes, []);
+    assert.equal(t.eval('grabStop'), true);
+});
+test('错过计划时间不补发', async () => {
+    const t = runtime();
+    await t.eval('apiSessionStatus=async()=>({session_id:"s"});grabQueue=[target];runGrabCycle(Date.now()-61000)');
+    assert.deepEqual(t.writes, []);
+    assert.equal(t.eval('grabStop'), true);
+});
+test('计划时间到达后单次提交', async () => {
+    const t = runtime();
+    await t.eval(`
+        Date.now=()=>100;
+        apiSessionStatus=async()=>({session_id:'s'});
+        waitOrStop=async ms=>{Date.now=()=>100+ms};
+        grabQueue=[target];
+        runGrabCycle(1000)
+    `);
+    assert.deepEqual(t.writes, ['new08']);
+});
+test('通知无权限或发送失败不影响任务', () => {
+    const t = runtime();
+    t.eval('notificationsEnabled=true;notifyTask("结束")');
+    assert.match(t.logs[0], /发送失败/);
+});

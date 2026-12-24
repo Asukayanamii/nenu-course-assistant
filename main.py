@@ -3,6 +3,7 @@
 import os
 import sys
 import socket
+import webbrowser
 import logging
 
 if getattr(sys, 'frozen', False):
@@ -15,6 +16,7 @@ sys.path.insert(0, _BASE)
 import threading
 
 from flask import Flask
+from werkzeug.serving import make_server
 from app.web import api
 from app import session_manager, storage
 
@@ -59,7 +61,7 @@ def find_free_port(start=5000):
     return None
 
 
-APP_VERSION = 'v2.3.1'
+APP_VERSION = 'v2.4.0'
 
 
 if __name__ == '__main__':
@@ -78,4 +80,9 @@ if __name__ == '__main__':
     print("        （勾选「7天免登录」）——之后登录态由该窗口自动维持，无需再复制 Cookie")
     print("  备选：手动粘贴 Cookie（仅尽力保活，失效后需重新粘贴）")
     print("=" * 50)
-    app.run(host='127.0.0.1', port=port, debug=False, use_reloader=False)
+    # 先绑定回环地址，确保浏览器打开时服务已经就绪。
+    with make_server('127.0.0.1', port, app, threaded=True) as server:
+        if getattr(sys, 'frozen', False) and '--no-open' not in sys.argv:
+            threading.Thread(target=webbrowser.open, args=(f'http://127.0.0.1:{port}/',),
+                             daemon=True).start()
+        server.serve_forever()

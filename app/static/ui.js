@@ -331,7 +331,8 @@ function checkedRows(d) {
     if (d.code === -401) setLoginStatus(false);
     if (d.code !== 0) throw new Error((d.message || '查询失败') +
         (d.partial ? '（结果不完整，请重新查询）' : ''));
-    return d.rows || [];
+    if (!Array.isArray(d.rows) || d.partial) throw new Error('查询结果不完整');
+    return d.rows;
 }
 
 function toggleDetail(idx, kcptdm, kcmc, xklxdm) {
