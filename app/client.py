@@ -3,6 +3,7 @@ import requests
 import time
 import logging
 import threading
+import uuid
 from urllib.parse import urljoin, quote
 
 from .storage import (
@@ -35,6 +36,7 @@ class CourseClient:
     """纯 API 客户端，只负责发请求，不负责存储"""
 
     def __init__(self, cookies_dict=None, xklxdm='08', cookie_jar=None):
+        self.session_id = uuid.uuid4().hex
         self.session = requests.Session()
         self.session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -107,7 +109,7 @@ class CourseClient:
         try:
             return resp.json()
         except Exception:
-            return {'code': -1, 'message': '解析响应失败'}
+            return {'code': -502, 'message': '解析响应失败，请核对官方系统'}
 
     @staticmethod
     def _looks_like_login_page(resp):
@@ -121,18 +123,26 @@ class CourseClient:
 
     def _send(self, method, url, auto_renew=True, **kwargs):
         """发请求并解析 JSON；识别到会话失效时自动续期并重试一次"""
-        resp = self.session.request(method, url, timeout=15, **kwargs)
-        self._last_activity = time.time()
-        data = self._parse_json(resp)
-
-        invalid = (resp.status_code in (401, 403)
-                   or (isinstance(data, dict) and data.get('code') == -401)
-                   or self._looks_like_login_page(resp))
-        if invalid and auto_renew and not self._renewing and self.renew_session():
-            resp = self.session.request(method, url, timeout=15, **kwargs)
+        for attempt in range(2):
+            try:
+                resp = self.session.request(method, url, timeout=15, **kwargs)
+            except requests.RequestException:
+                return {'code': -503, 'message': '网络异常，操作结果未知，请核对官方系统'}
             self._last_activity = time.time()
             data = self._parse_json(resp)
-        return data
+            if resp.status_code == 429 or (isinstance(data, dict) and data.get('code') == -429):
+                return {'code': -429, 'message': '服务限流，请停止操作'}
+            invalid = (resp.status_code in (401, 403)
+                       or (isinstance(data, dict) and data.get('code') == -401)
+                       or self._looks_like_login_page(resp))
+            if invalid:
+                if attempt == 0 and auto_renew and not self._renewing and self.renew_session():
+                    continue
+                return {'code': -401, 'message': '登录失效或未获授权，请检查会话'}
+            if resp.status_code >= 400 or not (isinstance(data, dict) or
+                                               (isinstance(data, list) and '/combo/' in url)):
+                return {'code': -502, 'message': '上游响应异常，请核对官方系统'}
+            return data
 
     def _api_post(self, path, data=None, referer=None, xklxdm=None, auto_renew=True):
         _x = xklxdm or self.xklxdm
@@ -269,10 +279,10 @@ class CourseClient:
         _x = xklxdm or self.xklxdm
         return self._api_post(f'/new/student/xsxk/xklx/{_x}/add',
                               {'kcrwdm': kcrwdm, 'kcmc': kcmc, 'qz': qz, 'hlct': hlct},
-                              xklxdm=_x)
+                              xklxdm=_x, auto_renew=False)
 
     def cancel_course(self, kcrwdm, jxbdm='', kcmc='', xklxdm=None):
         _x = xklxdm or self.xklxdm
         return self._api_post(f'/new/student/xsxk/xklx/{_x}/cancel',
                               {'kcrwdm': kcrwdm, 'jxbdm': jxbdm, 'kcmc': kcmc},
-                              xklxdm=_x)
+                              xklxdm=_x, auto_renew=False)

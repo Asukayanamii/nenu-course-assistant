@@ -79,8 +79,8 @@ async function apiQueryCourses(pools, params) {
     return await r.json();
 }
 
-async function apiQueryDetail(kcptdm, xklxdm) {
-    const r = await fetch('/api/courses/query_detail', {
+async function apiQueryDetail(kcptdm, xklxdm, signal) {
+    const r = await fetch('/api/courses/query_detail', {signal,
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({kcptdm, xklxdm})
@@ -88,14 +88,14 @@ async function apiQueryDetail(kcptdm, xklxdm) {
     return await r.json();
 }
 
-async function apiQuerySelected() {
-    const r = await fetch('/api/courses/selected');
+async function apiQuerySelected(signal) {
+    const r = await fetch('/api/courses/selected', {signal});
     return await r.json();
 }
 
 // ---------- Course Actions ----------
-async function apiAddCourse(kcrwdm, kcmc, xklxdm, confirm) {
-    const body = {kcrwdm, kcmc};
+async function apiAddCourse(kcrwdm, kcmc, xklxdm, confirm, session_id) {
+    const body = {kcrwdm, kcmc, session_id};
     if (xklxdm) body.xklxdm = xklxdm;
     if (confirm) body.confirm = true;
     const r = await fetch('/api/courses/add', {
@@ -106,8 +106,8 @@ async function apiAddCourse(kcrwdm, kcmc, xklxdm, confirm) {
     return await r.json();
 }
 
-async function apiCancelCourse(kcrwdm, kcmc, xklxdm) {
-    const body = {kcrwdm, kcmc};
+async function apiCancelCourse(kcrwdm, kcmc, xklxdm, jxbdm, session_id) {
+    const body = {kcrwdm, kcmc, jxbdm, session_id};
     if (xklxdm) body.xklxdm = xklxdm;
     const r = await fetch('/api/courses/cancel', {
         method: 'POST',
@@ -123,10 +123,15 @@ async function apiLoadGrabList() {
     return await r.json();
 }
 
-async function apiSaveGrabList(items) {
-    await fetch('/api/grab_list', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({items})
-    });
+// 保留编辑顺序，防止慢请求覆盖最新列表。
+let saveQueue = Promise.resolve();
+function apiSaveGrabList(items) {
+    const body = JSON.stringify({items});
+    saveQueue = saveQueue.then(async () => {
+        const r = await fetch('/api/grab_list', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body
+        });
+        if (!r.ok || (await r.json()).code !== 0) throw new Error('保存失败');
+    }).catch(() => showTmpMsg('列表未保存，请检查本地存储'));
+    return saveQueue;
 }

@@ -6,22 +6,18 @@ let loginConfig = null;     // 最近一次选课配置（会话状态刷新时�
 let loginState = false;     // 界面上的登录状态，用于与后台会话状态同步
 let grabCourses = [];       // {kcrwdm,kcmc,jxbmc,teaxms,pkrs,jxbrs,xqjc,xklxdm,autoReplace,kcptdm}
 let grabRunning = false;
-let grabTimer = null;
+let grabController = null;
 let grabQueue = [];         // courses still being tried this round
 let grabSucceeded = [];
 let grabSkipped = [];       // courses with time conflicts
 let grabAttempt = 0;
 let grabStop = false;
-let grabPausedByAuth = false;   // 因登录失效暂停，会话恢复后自动继续
+let grabPausedByAuth = false;   // 因登录失效暂停，核对账号后续跑
 
 // ===== Utilities =====
 function esc(s) {
     if (!s) return '';
     return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-}
-
-function sleep(ms) {
-    return new Promise(r => setTimeout(r, ms));
 }
 
 function now() {
@@ -32,7 +28,16 @@ function now() {
 function addLog(type, msg) {
     const el = document.getElementById('status-log');
     const cls = {ok:'ok',fail:'fail',info:'info',warn:'warn'};
-    el.innerHTML += '<div><span class="t">['+now()+']</span> <span class="'+(cls[type]||'info')+'">'+esc(msg)+'</span></div>';
+    const row = document.createElement('div');
+    const time = document.createElement('span');
+    time.className = 't';
+    time.textContent = '[' + now() + '] ';
+    const message = document.createElement('span');
+    message.className = cls[type] || 'info';
+    message.textContent = msg;
+    row.append(time, message);
+    el.append(row);
+    while (el.childElementCount > 500) el.firstElementChild.remove();
     el.scrollTop = el.scrollHeight;
 }
 

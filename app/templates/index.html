@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NENU 抢课系统</title>
+<title>NENU 选课辅助</title>
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
 body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f0f2f5; color: #333; min-height: 100vh; }
@@ -137,7 +137,7 @@ table tr:hover td { background: #fafbfc; }
 
 <header>
     <div>
-        <h1>NENU 抢课系统</h1>
+        <h1>NENU 选课辅助</h1>
         <div class="subtitle">东北师范大学选课辅助 · 支持净月/本部校区课程池</div>
     </div>
     <span id="login-badge" class="login-status offline">● 未登录</span>
@@ -146,11 +146,16 @@ table tr:hover td { background: #fafbfc; }
 <nav>
     <a class="active" onclick="switchPage('login')" id="nav-login">Cookie 设置</a>
     <a onclick="switchPage('search')" id="nav-search">课程查询</a>
-    <a onclick="switchPage('grab')" id="nav-grab">自动抢课</a>
+    <a onclick="switchPage('grab')" id="nav-grab">选课任务</a>
     <a onclick="switchPage('selected')" id="nav-selected">已选课程</a>
 </nav>
 
 <main>
+<div class="card" style="line-height:1.7">
+    <strong>非官方 · 仅供非商业学习交流</strong>　禁止倒卖、代抢、攻击服务及规避限制。
+    仅在获准时连接真实系统。选退课可能不可撤销，结果请到官方系统核对。
+    <a href="/license" target="_blank" rel="noopener">许可与免责声明</a>
+</div>
 
 <!-- Page 1: Cookie -->
 <div id="page-login" class="page active">
@@ -158,7 +163,7 @@ table tr:hover td { background: #fafbfc; }
         <h3>登录 <span class="badge">推荐</span></h3>
         <p class="text-muted" style="line-height:1.8;margin-bottom:12px">
             点击下方按钮打开专用登录窗口，在其中登录一次（<strong>勾选「7天免登录」</strong>）即可。<br>
-            登录态由该窗口自动维持，<strong>之后无需再复制任何 Cookie</strong>；即使掉线也会自动换新。
+            登录态由该窗口自动维持，<strong>可尝试自动续期</strong>，失效后可能需要重新登录。
         </p>
         <div class="toolbar">
             <button class="btn btn-primary" id="btn-browser-open" onclick="openBrowserLogin()">打开登录窗口</button>
@@ -321,7 +326,7 @@ table tr:hover td { background: #fafbfc; }
             <h3 style="margin:0">课程列表</h3>
             <span id="search-stat" class="text-muted"></span>
             <div class="spacer"></div>
-            <button class="btn btn-success btn-sm" onclick="addCheckedToGrab()">批量加入抢课</button>
+            <button class="btn btn-success btn-sm" onclick="addCheckedToGrab()">批量加入任务</button>
         </div>
         <div style="overflow-x:auto">
             <table>
@@ -344,11 +349,11 @@ table tr:hover td { background: #fafbfc; }
 <!-- Page 3: Grab -->
 <div id="page-grab" class="page">
     <div class="card">
-        <h3>自动抢课 <span class="badge" id="grab-count">0 门</span></h3>
+        <h3>选课任务 <span class="badge" id="grab-count">0 门</span></h3>
         <div style="overflow-x:auto;margin-bottom:12px">
             <table>
                 <thead><tr>
-                    <th>课程名称</th><th>教学班</th><th>教师</th><th>课程池</th><th>容量</th><th>自动替换</th><th>操作</th>
+                    <th>课程名称</th><th>教学班</th><th>教师</th><th>课程池</th><th>容量</th><th>替换配对（可选）</th><th>操作</th>
                 </tr></thead>
                 <tbody id="grab-tbody"></tbody>
             </table>
@@ -356,11 +361,11 @@ table tr:hover td { background: #fafbfc; }
         <div class="form-row" style="margin-bottom:8px">
             <div class="form-group">
                 <label>选课间隔 (同一轮内每门课之间, ms)</label>
-                <input id="f-req-delay" type="number" min="0" max="10000" step="50" value="200" style="width:120px">
+                <input id="f-req-delay" type="number" min="2000" max="10000" step="500" value="3000" style="width:120px">
             </div>
             <div class="form-group">
                 <label>轮次间隔 (每轮之间, ms)</label>
-                <input id="f-cycle-delay" type="number" min="0" max="30000" step="50" value="300" style="width:120px">
+                <input id="f-cycle-delay" type="number" min="5000" max="30000" step="500" value="10000" style="width:120px">
             </div>
             <div class="toggle-wrap" style="padding-top:18px">
                 <label class="toggle">
@@ -368,17 +373,18 @@ table tr:hover td { background: #fafbfc; }
                     <span class="slider"></span>
                 </label>
                 <span class="toggle-label">跳过时间冲突</span>
-                <span class="toggle-hint">蹲正选时建议关闭</span>
+                <span class="toggle-hint">开启时优先跳过，不替换</span>
             </div>
         </div>
+        <p class="text-muted" style="margin-bottom:10px">每次最多 10 轮。关闭跳过冲突并指定原课后，启动时统一确认替换。替换会先退课，无法保证原名额可恢复。停止不会撤销已提交的请求。</p>
         <div class="toolbar">
-            <button class="btn btn-success" id="btn-grab-start" onclick="startGrab()">开始抢课</button>
+            <button class="btn btn-success" id="btn-grab-start" onclick="startGrab()">开始任务</button>
             <button class="btn btn-danger" id="btn-grab-stop" onclick="stopGrab()" disabled>停止</button>
             <span id="grab-state" class="text-muted">就绪</span>
         </div>
     </div>
     <div class="card" id="progress-card" style="display:none">
-        <h3>抢课进度</h3>
+        <h3>任务进度</h3>
         <div class="progress-list" id="progress-list"></div>
     </div>
     <div class="card">

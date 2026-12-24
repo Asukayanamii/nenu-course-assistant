@@ -92,8 +92,7 @@ def _save_mode(mode):
     try:
         settings = storage.get_settings()
         if settings.get('session_mode') != mode:
-            settings['session_mode'] = mode
-            storage.save_settings(settings)
+            storage.save_settings({'session_mode': mode})
     except OSError as e:
         logger.warning('保存会话模式失败: %s', e)
 
@@ -216,6 +215,18 @@ def _mark_error(msg):
         _state['last_error'] = msg
 
 
+def note_failure(client):
+    with _lock:
+        if client is _client:
+            _mark_error('登录状态未通过验证，请重新检查会话')
+
+
+def note_success(client):
+    with _lock:
+        if client is _client:
+            _mark_ok()
+
+
 def _manual_expired_msg():
     return ('会话已失效（纯粘贴的 Cookie 无法自动续期）：'
             '请重新粘贴 Cookie，或改用「打开登录窗口」以避免反复失效')
@@ -286,6 +297,8 @@ def ping():
         persist()
         return True
 
+    if result.get('code') != -401:
+        return False
     logger.info('保活检测到会话失效，尝试恢复')
     if _refresh_from_browser() or client.renew_session():
         _mark_ok()

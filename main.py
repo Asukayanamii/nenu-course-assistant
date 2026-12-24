@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NENU 抢课系统 — 入口"""
+"""NENU 选课辅助 — 入口"""
 import os
 import sys
 import socket
@@ -39,7 +39,8 @@ def create_app():
     template_dir = os.path.join(_BASE, 'app', 'templates')
     static_dir = os.path.join(_BASE, 'app', 'static')
     app = Flask(__name__, template_folder=template_dir, static_folder=static_dir, static_url_path='/static')
-    app.secret_key = 'nenu-course-grabber-secret'
+    app.config['LICENSE_DIR'] = _BASE
+    app.secret_key = os.urandom(32)
     app.register_blueprint(api)
     session_manager.start_heartbeat()
     threading.Thread(target=_resume_browser, name='browser-resume', daemon=True).start()
@@ -58,7 +59,7 @@ def find_free_port(start=5000):
     return None
 
 
-APP_VERSION = 'v2.2.0'
+APP_VERSION = 'v2.3.0'
 
 
 if __name__ == '__main__':
@@ -68,12 +69,13 @@ if __name__ == '__main__':
         print("错误: 无法找到可用端口")
         sys.exit(1)
     print("=" * 50)
-    print(f"NENU 抢课系统 {APP_VERSION}")
+    print(f"NENU 选课辅助 {APP_VERSION}")
     print("=" * 50)
     print(f"\n  地址: http://127.0.0.1:{port}")
+    print("仅限非商业学习交流，禁止倒卖、恶意抢课与攻击服务。请先阅读 LICENSE。")
     print("\n使用说明:")
     print("  推荐：点击网页上的「打开登录窗口」，在弹出的浏览器里登录一次")
     print("        （勾选「7天免登录」）——之后登录态由该窗口自动维持，无需再复制 Cookie")
     print("  备选：手动粘贴 Cookie（仅尽力保活，失效后需重新粘贴）")
     print("=" * 50)
-    app.run(host='127.0.0.1', port=port, debug=True, use_reloader=False)
+    app.run(host='127.0.0.1', port=port, debug=False, use_reloader=False)

@@ -29,3 +29,7 @@ Thumbs.db
 *.spec
 build/
 dist/
+
+data/storage.json.*.corrupt
+data/storage.*.tmp
+!NENU抢课系统.spec
