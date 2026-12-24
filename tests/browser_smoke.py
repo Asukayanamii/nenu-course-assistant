@@ -141,7 +141,11 @@ def interact(url, writes, dialogs, errors, entered, release):
         assert len(dialogs) == 1, dialogs
         with page.expect_download() as exported:
             page.click('#export-log')
-        assert '已补回原教学班' in exported.value.path().read_text(encoding='utf-8-sig')
+        text = exported.value.path().read_text(encoding='utf-8-sig')
+        assert '已补回原教学班' in text
+        assert 'code=-2 · 冲突课程《原课》' in text
+        assert '与 您的《原课》上课时间有冲突' in text
+        assert 'code=-1 · 服务端提示「已满」' in text
         page.evaluate("for(let i=0; i<505; i++) addLog('info', String(i))")
         assert page.locator('#status-log > div').count() == 500
         assert page.get_by_role('button', name='下移').last.is_disabled()
