@@ -109,6 +109,7 @@ def status():
     with _lock:
         st = dict(_state)
     st['mode'] = mode()
+    st['session_id'] = client.session_id if client else None
     st['has_cookies'] = bool(storage.get_cookie_jar())
     st['tgt_present'] = client.has_ticket() if client else False
     st['renewed_at'] = client.renewed_at if client else 0

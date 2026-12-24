@@ -47,12 +47,36 @@ def smoke():
         page.on('dialog', lambda d: (dialogs.append(d.message), d.accept()))
         page.goto('http://offline.invalid/')
         page.click('#nav-grab')
+        page.evaluate('''() => {
+            window.messages = [];
+            window.Notification = class {
+                static async requestPermission() { return 'granted'; }
+                constructor(title, options) { messages.push(options.body); }
+            };
+        }''')
+        page.click('#notify-toggle')
+        assert page.locator('#notify-toggle').get_attribute('aria-pressed') == 'true'
         assert page.get_by_role('button', name='上移').first.is_disabled()
         with page.expect_response('**/api/grab_list'):
             page.get_by_role('button', name='上移').last.click()
         assert [r['kcrwdm'] for r in saved] == ['new', 'other']
         with page.expect_response('**/api/grab_list'):
             page.get_by_role('button', name='移除').last.click()
+        with page.expect_response('**/api/grab_list'):
+            page.get_by_label('候选组').fill('  选修  ')
+            page.get_by_label('候选组').blur()
+        assert saved[0]['group'] == '选修'
+        page.evaluate('''() => {
+            const t = new Date(Date.now()+120000);
+            document.querySelector('#start-at').value =
+                new Date(t - t.getTimezoneOffset()*60000).toISOString().slice(0,19);
+        }''')
+        page.click('#btn-grab-start')
+        page.locator('#grab-state', has_text='等待启动').wait_for()
+        page.click('#btn-grab-stop')
+        page.locator('#grab-state', has_text='任务已停止').wait_for()
+        assert not writes
+        page.click('#clear-start')
         page.locator('#page-grab .toggle').click()
         page.get_by_role('button', name='指定原课').click()
         page.select_option('#grab-tbody select', '0')
@@ -66,6 +90,7 @@ def smoke():
         page.evaluate("for(let i=0; i<505; i++) addLog('info', String(i))")
         assert page.locator('#status-log > div').count() == 500
         assert page.get_by_role('button', name='下移').last.is_disabled()
+        assert page.evaluate("messages.some(m => m.includes('任务结束'))")
         assert not errors, errors
         print('PASS: one approval, verified restore flow, no external requests')
         browser.close()

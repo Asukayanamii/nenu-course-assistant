@@ -103,6 +103,15 @@ class Routes(Offline):
         self.http.post('/api/courses/add', json={'kcrwdm':'new','confirm':True,'xklxdm':'02'})
         self.client.add_course.assert_called_once_with('new','',-1,hlct=1,xklxdm='02')
 
+    def test_groups_saved_without_authorizations(self):
+        self.http.post('/api/grab_list', json={'items':[
+            {'kcrwdm':'a', 'group':'  同组 ', 'session_id':'unused', 'autoReplace':True},
+            {'kcrwdm':'b'}]})
+        items = self.http.get('/api/grab_list').json['data']
+        self.assertEqual([c['group'] for c in items], ['同组', ''])
+        self.assertNotIn('session_id', items[0])
+        self.assertNotIn('autoReplace', items[0])
+
     def test_changed_session(self):
         for action in ['cancel','add']:
             r = self.http.post('/api/courses/'+action, json={'kcrwdm':'id','session_id':'another'})

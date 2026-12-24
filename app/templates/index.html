@@ -351,10 +351,11 @@ table tr:hover td { background: #fafbfc; }
 <div id="page-grab" class="page">
     <div class="card">
         <h3>选课任务 <span class="badge" id="grab-count">0 门</span> <span class="badge">每轮从上往下执行</span></h3>
+        <p class="text-muted" style="margin-bottom:10px">填写相同组名的教学班只选一门，留空则独立处理。已选中任一候选时自动跳过同组其余课程。</p>
         <div style="overflow-x:auto;margin-bottom:12px">
             <table>
                 <thead><tr>
-                    <th>课程名称</th><th>教学班</th><th>教师</th><th>课程池</th><th>容量</th><th>替换配对（可选）</th><th>排序与移除</th>
+                    <th>课程名称</th><th>教学班</th><th>教师</th><th>课程池</th><th>容量</th><th>候选组</th><th>替换配对（可选）</th><th>排序与移除</th>
                 </tr></thead>
                 <tbody id="grab-tbody"></tbody>
             </table>
@@ -377,6 +378,15 @@ table tr:hover td { background: #fafbfc; }
                 <span class="toggle-hint">开启时优先跳过，不替换</span>
             </div>
         </div>
+        <div class="form-row" style="margin-bottom:8px">
+            <div class="form-group">
+                <label for="start-at">单次定时启动（本机时间，留空立即启动）</label>
+                <input type="datetime-local" step="1" id="start-at">
+            </div>
+            <button class="btn btn-sm btn-outline" id="clear-start" onclick="document.getElementById('start-at').value=''">清除时间</button>
+            <button class="btn btn-sm btn-outline" id="notify-toggle" aria-pressed="false" onclick="toggleNotifications()">开启桌面通知</button>
+        </div>
+        <p class="text-muted" style="margin-bottom:6px">设置时间后点击开始任务。请保持本页打开、电脑唤醒。超过预定时间 60 秒不再启动。</p>
         <p class="text-muted" style="margin-bottom:10px">每次最多 10 轮。关闭跳过冲突并指定原课后，启动时统一确认替换。替换会先退课，无法保证原名额可恢复。停止不会撤销已提交的请求。</p>
         <div class="toolbar">
             <button class="btn btn-success" id="btn-grab-start" onclick="startGrab()">开始任务</button>
