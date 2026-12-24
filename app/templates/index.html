@@ -152,6 +152,15 @@ table tr:hover td { background: #fafbfc; }
 </nav>
 
 <main>
+<section class="card" id="background-task" hidden style="border-left:4px solid #1a3a6b">
+    <div class="toolbar">
+        <strong>本机后台</strong>
+        <span id="background-state" role="status"></span>
+        <span class="spacer"></span>
+        <button class="btn btn-outline btn-sm" onclick="switchPage('grab')">查看任务</button>
+        <button class="btn btn-danger btn-sm" id="background-stop" onclick="stopGrab()">停止任务</button>
+    </div>
+</section>
 <div class="card" style="line-height:1.7">
     <strong>非官方 · 仅供非商业学习交流</strong>　禁止倒卖、代抢、攻击服务及规避限制。
     仅在获准时连接真实系统。选退课可能不可撤销，结果请到官方系统核对。
@@ -351,6 +360,7 @@ table tr:hover td { background: #fafbfc; }
 <div id="page-grab" class="page">
     <div class="card">
         <h3>选课任务 <span class="badge" id="grab-count">0 门</span> <span class="badge">每轮从上往下执行</span></h3>
+        <p style="color:#1a3a6b;margin-bottom:10px"><strong>本机后台执行</strong>　刷新或关闭网页后任务仍会继续。请先点击「停止」再退出程序。重新打开同一地址可查看进度和最近日志。</p>
         <p class="text-muted" style="margin-bottom:10px">填写相同组名的教学班只选一门，留空则独立处理。已选中任一候选时自动跳过同组其余课程。</p>
         <div style="overflow-x:auto;margin-bottom:12px">
             <table>
@@ -386,10 +396,10 @@ table tr:hover td { background: #fafbfc; }
             <button class="btn btn-sm btn-outline" id="clear-start" onclick="document.getElementById('start-at').value=''">清除时间</button>
             <button class="btn btn-sm btn-outline" id="notify-toggle" aria-pressed="false" onclick="toggleNotifications()">开启桌面通知</button>
         </div>
-        <p class="text-muted" style="margin-bottom:6px">设置时间后点击开始任务。请保持本页打开、电脑唤醒。超过预定时间 60 秒不再启动。</p>
+        <p class="text-muted" style="margin-bottom:6px">设置时间后点击开始任务。电脑需保持唤醒，超过预定时间 60 秒不再启动。</p>
         <p class="text-muted" style="margin-bottom:10px">每次最多 10 轮。关闭跳过冲突并指定原课后，启动时统一确认替换。替换会先退课，无法保证原名额可恢复。停止不会撤销已提交的请求。</p>
         <div class="toolbar">
-            <button class="btn btn-success" id="btn-grab-start" onclick="startGrab()">开始任务</button>
+            <button class="btn btn-success" id="btn-grab-start" disabled onclick="startGrab()">开始任务</button>
             <button class="btn btn-danger" id="btn-grab-stop" onclick="stopGrab()" disabled>停止</button>
             <span id="grab-state" class="text-muted">就绪</span>
         </div>
@@ -399,7 +409,7 @@ table tr:hover td { background: #fafbfc; }
         <div class="progress-list" id="progress-list"></div>
     </div>
     <div class="card">
-        <h3>实时日志 <span class="badge">最近 500 条</span>
+        <h3>后台日志 <span class="badge">最近 500 条</span>
             <button id="export-log" class="btn btn-outline btn-sm" style="margin-left:auto" onclick="exportTaskLog()" disabled>导出日志</button>
         </h3>
         <p class="text-muted" style="margin-bottom:8px">仅下载到本机。日志含课程和教学班信息，请勿直接公开。</p>

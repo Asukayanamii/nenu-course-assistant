@@ -6,14 +6,6 @@ let loginConfig = null;     // 最近一次选课配置（会话状态刷新时�
 let loginState = false;     // 界面上的登录状态，用于与后台会话状态同步
 let grabCourses = [];       // {kcrwdm,kcmc,jxbmc,teaxms,pkrs,jxbrs,xqjc,xklxdm,kcptdm}
 let grabRunning = false;
-let grabController = null;
-let grabQueue = [];         // courses still being tried this round
-let grabSucceeded = [];
-let grabSkipped = [];       // courses with time conflicts
-let grabAttempt = 0;
-let grabStop = false;
-let grabPausedByAuth = false;   // 因登录失效暂停，核对账号后续跑
-
 // ===== Utilities =====
 function esc(s) {
     if (!s) return '';
@@ -25,13 +17,13 @@ function now() {
     return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')+':'+String(d.getSeconds()).padStart(2,'0');
 }
 
-function addLog(type, msg) {
+function addLog(type, msg, timestamp = now()) {
     const el = document.getElementById('status-log');
     const cls = {ok:'ok',fail:'fail',info:'info',warn:'warn'};
     const row = document.createElement('div');
     const time = document.createElement('span');
     time.className = 't';
-    time.textContent = '[' + now() + '] ';
+    time.textContent = '[' + timestamp + '] ';
     const message = document.createElement('span');
     message.className = cls[type] || 'info';
     message.textContent = msg;

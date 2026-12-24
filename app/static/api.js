@@ -94,18 +94,6 @@ async function apiQuerySelected(signal) {
 }
 
 // ---------- Course Actions ----------
-async function apiAddCourse(kcrwdm, kcmc, xklxdm, confirm, session_id) {
-    const body = {kcrwdm, kcmc, session_id};
-    if (xklxdm) body.xklxdm = xklxdm;
-    if (confirm) body.confirm = true;
-    const r = await fetch('/api/courses/add', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(body)
-    });
-    return await r.json();
-}
-
 async function apiCancelCourse(kcrwdm, kcmc, xklxdm, jxbdm, session_id) {
     const body = {kcrwdm, kcmc, jxbdm, session_id};
     if (xklxdm) body.xklxdm = xklxdm;
@@ -132,6 +120,22 @@ function apiSaveGrabList(items) {
             method: 'POST', headers: {'Content-Type': 'application/json'}, body
         });
         if (!r.ok || (await r.json()).code !== 0) throw new Error('保存失败');
-    }).catch(() => showTmpMsg('列表未保存，请检查本地存储'));
+        return true;
+    }).catch(() => {
+        showTmpMsg('列表未保存，请检查后台任务或刷新页面');
+        return false;
+    });
     return saveQueue;
+}
+
+async function taskRequest(path, body) {
+    const r = await fetch('/api/task' + path, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(6000),
+        ...(body ? {method:'POST', headers:{'Content-Type':'application/json'},
+                    body:JSON.stringify(body)} : {})
+    });
+    const data = await r.json();
+    if (!r.ok || data.code !== 0) throw new Error(data.message || '无法获取后台状态');
+    return data;
 }

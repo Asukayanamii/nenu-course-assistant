@@ -61,7 +61,7 @@ def find_free_port(start=5000):
     return None
 
 
-APP_VERSION = 'v2.4.0'
+APP_VERSION = 'v3.0.0'
 
 
 if __name__ == '__main__':
@@ -75,6 +75,7 @@ if __name__ == '__main__':
     print("=" * 50)
     print(f"\n  地址: http://127.0.0.1:{port}")
     print("仅限非商业学习交流，禁止倒卖、恶意抢课与攻击服务。请先阅读 LICENSE。")
+    print("关闭网页不会停止任务，请先在页面停止任务再退出程序。")
     print("\n使用说明:")
     print("  推荐：点击网页上的「打开登录窗口」，在弹出的浏览器里登录一次")
     print("        （勾选「7天免登录」）——之后登录态由该窗口自动维持，无需再复制 Cookie")

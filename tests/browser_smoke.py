@@ -1,10 +1,18 @@
-"""Run with python tests/browser_smoke.py. All browser requests are intercepted."""
+"""Edge → real local Flask routes → mocked university client. No user files or network."""
+import logging
+import sys
+import tempfile
+import threading
 from pathlib import Path
-from urllib.parse import urlparse
+from unittest.mock import Mock, patch
 
 from playwright.sync_api import sync_playwright
+from werkzeug.serving import make_server
 
-ROOT = Path(__file__).resolve().parents[1] / 'app'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app import session_manager, storage, tasks
+from main import create_app
+
 original = dict(kcmc='原课', kcrwdm='old', jxbdm='old-class', _xklxdm='02')
 target = dict(kcmc='目标课', kcrwdm='new', xklxdm='08', kcptdm='p', pkrs=3, jxbrs=2)
 
@@ -13,39 +21,55 @@ def smoke():
     writes, dialogs, errors = [], [], []
     saved = [dict(target, kcmc='备选课', kcrwdm='other'), target]
 
-    def route_local(route):
-        path = urlparse(route.request.url).path
-        if path == '/':
-            return route.fulfill(path=ROOT / 'templates/index.html', content_type='text/html; charset=utf-8')
-        if path.startswith('/static/'):
-            return route.fulfill(path=ROOT / 'static' / Path(path).name, content_type='application/javascript')
-        data = dict(code=0, session_id='s')
-        if path == '/api/grab_list':
-            if route.request.method == 'POST':
-                saved[:] = route.request.post_data_json['items']
-            data['data'] = saved
-        elif path == '/api/courses/selected':
-            data['rows'] = [] if 'cancel:old' in writes else [original]
-        elif path == '/api/courses/query_detail':
-            data['rows'] = [target]
-        elif path in ('/api/courses/add', '/api/courses/cancel'):
-            body = route.request.post_data_json
-            assert body['session_id'] == 's'
-            writes.append(path.split('/')[-1] + ':' + body['kcrwdm'])
-            if len(writes) == 1:
-                data.update(code=-2, message='与 您的《原课》上课时间有冲突')
-            elif len(writes) == 3:
-                data.update(code=-1, message='已满')
-        return route.fulfill(json=data)
+    entered, release = threading.Event(), threading.Event()
+    client = Mock(session_id='s')
+    client.check_login.return_value = False
+    client.query_yxkc.side_effect = lambda **kw: dict(rows=[original] if (
+        kw['xklxdm'] == '02' and 'cancel:old' not in writes) else [])
+    client.query_kxkc.return_value = dict(rows=[target])
 
+    def add(key, *args, **kw):
+        writes.append('add:'+key)
+        if len(writes) == 1:
+            entered.set()
+            assert release.wait(20)
+            return dict(code=-2, message='与 您的《原课》上课时间有冲突')
+        return dict(code=-1 if len(writes) == 3 else 0, message='已满')
+
+    client.add_course.side_effect = add
+    client.cancel_course.side_effect = lambda key,*a,**kw: (writes.append('cancel:'+key),dict(code=0))[1]
+    logging.getLogger('werkzeug').setLevel(logging.ERROR)
+    with tempfile.TemporaryDirectory() as tmp, patch.multiple(
+        storage, DATA_DIR=tmp, DATA_FILE=str(Path(tmp)/'storage.json'),
+        TEMPLATE_FILE=str(Path(tmp)/'template.json')
+    ), patch.multiple(session_manager, get_client=lambda:client, status=lambda:{},
+                      start_heartbeat=lambda:None), patch('main._resume_browser'), patch(
+        'requests.Session.request', side_effect=AssertionError('external request')
+    ):
+        storage.save_grab_list(saved)
+        with make_server('127.0.0.1', 0, create_app(), threaded=True) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                interact(f'http://127.0.0.1:{server.server_port}/', writes, dialogs, errors, entered, release)
+            finally:
+                release.set()
+                server.shutdown()
+                if tasks.manager.current:
+                    tasks.manager.current.stop()
+                    tasks.manager.current.worker.join(2)
+
+
+def interact(url, writes, dialogs, errors, entered, release):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel='msedge', headless=True)
-        page = browser.new_page()
+        context = browser.new_context()
+        page = context.new_page()
         page.set_default_timeout(5000)
-        page.route('**/*', route_local)
+        page.context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.on('dialog', lambda d: (dialogs.append(d.message), d.accept()))
-        page.goto('http://offline.invalid/')
+        page.goto(url)
         page.click('#nav-grab')
         page.evaluate('''() => {
             window.messages = [];
@@ -59,13 +83,13 @@ def smoke():
         assert page.get_by_role('button', name='上移').first.is_disabled()
         with page.expect_response('**/api/grab_list'):
             page.get_by_role('button', name='上移').last.click()
-        assert [r['kcrwdm'] for r in saved] == ['new', 'other']
+        assert [r['kcrwdm'] for r in storage.get_grab_list()] == ['new', 'other']
         with page.expect_response('**/api/grab_list'):
             page.get_by_role('button', name='移除').last.click()
         with page.expect_response('**/api/grab_list'):
             page.get_by_label('候选组').fill('  选修  ')
             page.get_by_label('候选组').blur()
-        assert saved[0]['group'] == '选修'
+        assert storage.get_grab_list()[0]['group'] == '选修'
         page.evaluate('''() => {
             const t = new Date(Date.now()+120000);
             document.querySelector('#start-at').value =
@@ -73,7 +97,12 @@ def smoke():
         }''')
         page.click('#btn-grab-start')
         page.locator('#grab-state', has_text='等待启动').wait_for()
-        page.click('#btn-grab-stop')
+        page.reload()
+        page.locator('#background-state', has_text='等待启动').wait_for()
+        page.click('#background-task .btn-outline')
+        page.locator('#grab-state', has_text='等待启动').wait_for()
+        assert page.locator('#btn-grab-start').is_disabled()
+        page.click('#background-stop')
         page.locator('#grab-state', has_text='任务已停止').wait_for()
         assert not writes
         page.click('#clear-start')
@@ -81,6 +110,16 @@ def smoke():
         page.get_by_role('button', name='指定原课').click()
         page.select_option('#grab-tbody select', '0')
         page.click('#btn-grab-start')
+        assert entered.wait(5), errors
+        page.close()
+        release.set()
+        tasks.manager.current.worker.join(3)
+        assert tasks.manager.current.state == 'done'
+        page = context.new_page()
+        page.set_default_timeout(6000)
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.goto(url)
+        page.click('#nav-grab')
         page.locator('#progress-list').get_by_text('改选失败，已补回原课').wait_for()
         assert writes == ['add:new','cancel:old','add:new','add:old'], writes
         assert len(dialogs) == 1, dialogs
@@ -90,9 +129,8 @@ def smoke():
         page.evaluate("for(let i=0; i<505; i++) addLog('info', String(i))")
         assert page.locator('#status-log > div').count() == 500
         assert page.get_by_role('button', name='下移').last.is_disabled()
-        assert page.evaluate("messages.some(m => m.includes('任务结束'))")
         assert not errors, errors
-        print('PASS: one approval, verified restore flow, no external requests')
+        print('PASS: Flask + Edge, scheduled reload, stop, close page, restore, reopen, export')
         browser.close()
 
 

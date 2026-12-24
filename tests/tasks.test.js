@@ -1,152 +1,89 @@
-const { test } = require('node:test');
+// 任务行为测试在 test_tasks.py。这里仅验证网页同步、错误恢复和通知。
+const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
-const src = ['state', 'api', 'grab-core', 'ui'].map(name =>
-    fs.readFileSync(__dirname + '/../app/static/' + name + '.js', 'utf8')).join('\n');
+const source = ['state','api','grab-core','ui'].map(name =>
+    fs.readFileSync(__dirname+'/../app/static/'+name+'.js','utf8')).join('\n');
 
 function runtime() {
-    const logs = [], writes = [], controller = new AbortController();
-    const original = {kcmc:'原课', kcrwdm:'old', jxbdm:'class', _xklxdm:'02', session_id:'s'};
-    const target = {kcmc:'目标', kcrwdm:'new', xklxdm:'08', kcptdm:'p'};
-    const ctx = vm.createContext({
-        document:{addEventListener(){}}, console, AbortController, setTimeout, clearTimeout,
-        original, target, logs, writes, controller, localStorage:{setItem(){}}
-    });
-    vm.runInContext(src + `
-        addLog = (type,msg) => logs.push(msg);
-        setLoginStatus = controls = () => {};
-        readDelay = () => 0;
-        waitOrStop = async () => {};
-        skipConflicts = false;
-        authorized.set('new', original);
-        let queries = 0;
-        apiQuerySelected = async () => ({code:0, session_id:'s', rows:queries++ ? [] : [original]});
-        apiQueryDetail = async () => ({code:0, rows:[{...target, jxbrs:1, pkrs:2}]});
-        apiCancelCourse = async (id, name, pool, cls) => { writes.push('cancel:'+id+pool+cls); return {code:0}; };
-        apiAddCourse = async (id,name,pool) => { writes.push(id+pool); return {code:id==='new' ? -1 : 0}; };
-        run = () => attemptReplace(target, '与 您的《原课》上课时间有冲突', controller.signal);
+    const elements = {};
+    const logs = [], messages = [], calls = [];
+    const document = {
+        getElementById(id) {
+            return elements[id] ??= {style:{}, replaceChildren(){}};
+        },
+        addEventListener(){}, querySelectorAll:()=>[]
+    };
+    const ctx = vm.createContext({document, logs, messages, calls});
+    vm.runInContext(source + `
+        addLog=(level,text,time)=>logs.push([time,text]);
+        showTmpMsg=text=>messages.push(text);
+        const snapshot={id:'first',active:true,state:'running',version:'first:1',
+            items:[],progress:{},round:2,success:0,logs:[{n:1,time:'12:01',text:'开始'}]};
     `, ctx);
-    return {logs, writes, eval: code => vm.runInContext(code, ctx)};
+    return {elements, logs, messages, calls, run: code=>vm.runInContext(code,ctx)};
 }
 
-test('改选明确失败后尝试补回原教学班一次', async () => {
+test('刷新后锁定列表，增量状态不重复添加日志', async () => {
     const t = runtime();
-    assert.match(await t.eval('run()'), /已补回/);
-    assert.deepEqual(t.writes, ['cancel:old02class','new08','old02']);
-});
-test('补选失败报告风险并停止', async () => {
-    const t = runtime();
-    assert.equal(await t.eval('apiAddCourse = async () => ({code:-1}); run()'), 'stop');
-    assert.ok(t.logs.some(s => s.includes('补选失败')));
-});
-for (const [name, statement] of [
-    ['同名不唯一', 'apiQuerySelected=async()=>({code:0,session_id:"s",rows:[original,original]})'],
-    ['停止后不再退选', 'apiQueryDetail=async()=>{controller.abort();return {code:0,rows:[target]}}'],
-    ['满额', 'apiQueryDetail=async()=>({code:0,rows:[{...target,jxbrs:2,pkrs:2}]})'],
-    ['配对不符', 'original.kcmc="其他"'],
-]) test(name, async () => {
-    const t = runtime();
-    await t.eval(statement+'; run()');
-    assert.deepEqual(t.writes, []);
-});
-test('退课失败不继续', async () => {
-    const t = runtime();
-    await t.eval('apiCancelCourse=async()=>({code:-1}); run()');
-    assert.deepEqual(t.writes, []);
-});
-test('退课后停止不发新请求', async () => {
-    const t = runtime();
-    await t.eval('apiCancelCourse=async()=>{controller.abort();return {code:0}}; run()');
-    assert.deepEqual(t.writes, []);
-});
-for (const code of [-429,-503,-401,-502]) test('改选异常不盲目补选 '+code, async () => {
-    const t = runtime();
-    assert.equal(await t.eval('apiAddCourse=async id=>{writes.push(id);return {code:'+code+'}}; run()'), 'stop');
-    assert.deepEqual(t.writes, ['cancel:old02class','new']);
-});
-test('核对时目标已选上，无需再补选', async () => {
-    const t = runtime();
-    assert.equal(await t.eval('apiQuerySelected=async()=>({code:0,session_id:"s",rows:[queries++?target:original]});run()'), 'success');
-    assert.deepEqual(t.writes, ['cancel:old02class','new08']);
-});
-test('优先跳过冲突，无二次提交', async () => {
-    const t = runtime();
-    await t.eval('skipConflicts=true;apiAddCourse=async()=>{writes.push(1);return {code:-2}};attemptEnroll(target,controller.signal)');
-    assert.deepEqual(t.writes, [1]);
-});
-test('恢复登录只处理未完成任务，保留本轮待重试项', async () => {
-    const t = runtime();
-    await t.eval(`
-        grabQueue = ['a','b','c','d','e'].map(kcrwdm=>({kcrwdm}));
-        grabAttempt = 1;
-        apiRenewSession = async()=>({code:-1});
-        let actions = ['success','已跳过','retry','auth','success','success','success'];
-        attemptEnroll = async c=>{writes.push(c.kcrwdm);return actions.shift()};
-        runGrabCycle()
-    `);
-    assert.equal(t.eval('grabPausedByAuth'), true);
-    await t.eval('resumeGrabIfPaused()');
-    assert.deepEqual(t.writes,['a','b','c','d','d','e','c']);
-    assert.equal(t.eval('grabSucceeded.length'),4);
-});
-test('重试轮数受限', async () => {
-    const t = runtime();
-    await t.eval('grabQueue=[target];grabAttempt=1;attemptEnroll=async()=>{writes.push(1);return "retry"};runGrabCycle()');
-    assert.equal(t.writes.length, 10);
+    t.run('applyTask(snapshot);applyTask(snapshot)');
+    assert.equal(t.elements['btn-grab-start'].disabled,true);
+    assert.equal(t.elements['background-stop'].disabled,false);
+    assert.deepEqual(t.logs.map(row=>Array.from(row)),[['12:01','开始']]);
+    await t.run('taskRequest=async p=>{calls.push(p);return {unchanged:true}};refreshTask()');
+    assert.deepEqual(t.calls,['?since=first%3A1']);
 });
 
-test('同组成功移除本轮及下一轮候选，独立课程保留', async () => {
+test('停止命令绑定任务编号，结束后允许下一次启动', async () => {
     const t = runtime();
-    await t.eval(`
-        grabCourses = ['a','b','c','d'].map(kcrwdm=>({kcrwdm, group:kcrwdm==='d'?'':'一组'}));
-        grabQueue = [...grabCourses];
-        grabAttempt = 1;
-        attemptEnroll = async c=>{writes.push(c.kcrwdm);return c.kcrwdm==='a'?'retry':'success'};
-        runGrabCycle()
+    await t.run(`
+        applyTask(snapshot);
+        taskRequest=async(path,body)=>{
+            calls.push(path,body.id);
+            return {...snapshot,active:false,state:'stopped'};
+        };
+        stopGrab()
     `);
-    assert.deepEqual(t.writes, ['a','b','d']);
-    assert.equal(t.eval('nextRound.length'), 0);
+    assert.deepEqual(t.calls,['/stop','first']);
+    assert.equal(t.elements['btn-grab-start'].disabled,false);
+    assert.equal(t.elements['background-stop'].hidden,true);
 });
-test('启动时已选候选组不重复提交', async () => {
+
+test('失联期间禁止新启动，仍可停止；恢复后同步任务', async () => {
     const t = runtime();
-    await t.eval(`
-        grabCourses = [original,target].map(c=>({...c,group:'选一'}));
-        grabQueue = [...grabCourses];
-        runGrabCycle()
+    await t.run('applyTask(snapshot);taskRequest=async()=>{throw Error()};refreshTask()');
+    assert.match(t.elements['grab-state'].textContent,/中断/);
+    assert.equal(t.elements['btn-grab-start'].disabled,true);
+    assert.equal(t.elements['btn-grab-stop'].disabled,false);
+    await t.run('taskRequest=async()=>({unchanged:true});refreshTask()');
+    assert.match(t.elements['background-state'].textContent,/第 2 轮/);
+});
+
+test('旧轮询响应不能让已停止的任务重新显示为运行中', async () => {
+    const t = runtime();
+    await t.run(`
+        applyTask(snapshot);
+        let resolve;
+        taskRequest=()=>new Promise(done=>resolve=done);
+        const pending=refreshTask();
+        taskRequest=async()=>({...snapshot,active:false,state:'stopped'});
+        stopGrab().then(()=>{resolve(snapshot);return pending})
     `);
-    assert.deepEqual(t.writes, []);
-    assert.equal(t.eval('grabSkipped.length'), 2);
+    assert.equal(t.elements['grab-state'].textContent,'任务已停止');
 });
-test('候选组检查失败不提交', async () => {
+
+test('通知不可用时保留任务状态', () => {
     const t = runtime();
-    await t.eval(`
-        grabQueue=[{...target,group:'a'}];
-        apiQuerySelected=async()=>({code:-429});
-        runGrabCycle()
-    `);
-    assert.deepEqual(t.writes, []);
-    assert.equal(t.eval('grabStop'), true);
+    t.run('notificationsEnabled=true;applyTask(snapshot);applyTask({...snapshot,active:false,state:"done"})');
+    assert.match(t.logs.at(-1)[1],/发送失败/);
+    assert.equal(t.run('grabRunning'),false);
 });
-test('错过计划时间不补发', async () => {
+
+test('后台重启后清除旧任务视图，不提交旧计划', () => {
     const t = runtime();
-    await t.eval('apiSessionStatus=async()=>({session_id:"s"});grabQueue=[target];runGrabCycle(Date.now()-61000)');
-    assert.deepEqual(t.writes, []);
-    assert.equal(t.eval('grabStop'), true);
-});
-test('计划时间到达后单次提交', async () => {
-    const t = runtime();
-    await t.eval(`
-        Date.now=()=>100;
-        apiSessionStatus=async()=>({session_id:'s'});
-        waitOrStop=async ms=>{Date.now=()=>100+ms};
-        grabQueue=[target];
-        runGrabCycle(1000)
-    `);
-    assert.deepEqual(t.writes, ['new08']);
-});
-test('通知无权限或发送失败不影响任务', () => {
-    const t = runtime();
-    t.eval('notificationsEnabled=true;notifyTask("结束")');
-    assert.match(t.logs[0], /发送失败/);
+    t.run('applyTask(snapshot);applyTask({state:"idle",active:false,id:null})');
+    assert.equal(t.elements['background-task'].hidden,true);
+    assert.equal(t.elements['progress-card'].style.display,'none');
+    assert.equal(t.run('currentTask.id'),null);
 });

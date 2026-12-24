@@ -1,0 +1,377 @@
+"""单进程任务执行器。只在内存中保存一次授权，启动程序时不重放任务。"""
+import logging
+import re
+import threading
+import time
+import uuid
+from collections import deque
+from copy import deepcopy
+from functools import wraps
+
+from . import session_manager, storage
+from .pagination import pages, POOLS
+
+MAX_ROUNDS = 10
+ACTIVE = {'waiting', 'running', 'paused', 'stopping'}
+FULL = re.compile('已满|满额|余量不足|无余量|名额不足|人数已达')
+CONFLICT = re.compile(r'与\s*您的《([^》]+)》上课时间有冲突')
+
+
+class Busy(Exception):
+    pass
+
+
+class Halt(Exception):
+    """只使用可以安全显示给用户的消息。"""
+
+
+def label(course):
+    return ' · '.join(str(course[k]) for k in ('kcmc', 'jxbmc', 'teaxms', 'kcrwdm')
+                      if course.get(k))
+
+
+def checked(result):
+    code = result.get('code') if isinstance(result, dict) else None
+    if type(code) is not int or code in (-429, -502, -503, -409):
+        raise Halt('服务限流，请停止操作' if code == -429 else '结果不明，请核对官方系统')
+    return code
+
+
+def clean_items(items):
+    cleaned = []
+    for item in items:
+        cleaned.append({
+            'kcrwdm': item.get('kcrwdm', ''),
+            'kcmc': item.get('kcmc', ''),
+            'jxbmc': item.get('jxbmc', ''),
+            'teaxms': item.get('teaxms', ''),
+            'pkrs': item.get('pkrs', 0),
+            'jxbrs': item.get('jxbrs', 0),
+            'xqjc': item.get('xqjc', ''),
+            'xklxdm': item.get('xklxdm', ''),
+            'kcptdm': item.get('kcptdm', ''),
+            'group': str(item.get('group') or '').strip()[:24],
+        })
+    return cleaned
+
+
+class Task:
+    def __init__(self, payload, client):
+        if not isinstance(payload, dict) or not client:
+            raise ValueError('请先登录')
+        self.client = client
+        self.courses = clean_items(storage.get_grab_list())
+        if not self.courses or self.courses != payload.get('items'):
+            raise ValueError('列表尚未保存或其他页面已修改，请刷新后重新核对')
+        ids = [c.get('kcrwdm') for c in self.courses]
+        if not all(isinstance(k, str) and k for k in ids) or len(set(ids)) != len(ids):
+            raise ValueError('教学班编号缺失或重复')
+        self.pairs = {} if payload.get('skip', True) is not False else deepcopy(payload.get('pairs', {}))
+        if not isinstance(self.pairs, dict):
+            raise ValueError('配对格式错误')
+        used = set(ids)
+        for key, old in self.pairs.items():
+            if (key not in ids or not isinstance(old, dict) or
+                    old.get('session_id') != client.session_id or
+                    not isinstance(old.get('kcrwdm'), str) or not old['kcrwdm'] or
+                    old['kcrwdm'] in used or old.get('_xklxdm') not in POOLS):
+                raise ValueError('配对重复、会话变化或授权无效，请重新核对')
+            used.add(old['kcrwdm'])
+        self.skip = payload.get('skip', True) is not False
+        self.start_at = payload.get('startAt', 0)
+        now = time.time() * 1000
+        if type(self.start_at) is not int or (self.start_at and not now < self.start_at <= now + 86400000):
+            raise ValueError('请设置未来 24 小时内的时间')
+        self.delay = self._delay(payload.get('delay', 3000), 2000, 10000)
+        self.cycle = self._delay(payload.get('cycle', 10000), 5000, 30000)
+        self.id = uuid.uuid4().hex
+        self.lock = threading.RLock()
+        self.cancel = threading.Event()
+        self.logs = deque(maxlen=500)
+        self.progress = {k: '待处理' for k in ids}
+        self.state = 'waiting' if self.start_at else 'running'
+        self.revision = 0
+        self.success = 0
+        self.round = 0
+        self.auth_failures = 0
+        self.worker = threading.Thread(target=self.run, daemon=True, name='course-task')
+
+    @staticmethod
+    def _delay(ms, low, high):
+        if type(ms) is not int:
+            raise ValueError('间隔须为整数毫秒')
+        return max(low, min(ms, high)) / 1000
+
+    def active(self):
+        with self.lock:
+            return self.state in ACTIVE
+
+    def snapshot(self, since=None):
+        with self.lock:
+            version = f'{self.id}:{self.revision}'
+            if since == version:
+                return dict(code=0, unchanged=True)
+            return dict(code=0, id=self.id, version=version, state=self.state,
+                        active=self.state in ACTIVE, startAt=self.start_at,
+                        items=deepcopy(self.courses), progress=self.progress.copy(),
+                        logs=list(self.logs), success=self.success, round=self.round,
+                        skip=self.skip, delay=round(self.delay*1000), cycle=round(self.cycle*1000))
+
+    def log(self, text, level='info'):
+        with self.lock:
+            self.revision += 1
+            self.logs.append(dict(n=self.revision, time=time.strftime('%H:%M:%S'),
+                                  text=text, level=level))
+
+    def mark(self, c, message):
+        with self.lock:
+            self.progress[c['kcrwdm']] = message
+            self.revision += 1
+
+    def stop(self):
+        with self.lock:
+            if self.state in ACTIVE and not self.cancel.is_set():
+                self.cancel.set()
+                self.state = 'stopping'
+                self.log('正在停止。已提交的请求无法撤回，请核对结果', 'warn')
+
+    def checkpoint(self):
+        if self.cancel.is_set():
+            raise Halt('已停止，不再提交新操作')
+        if session_manager.get_client() is not self.client:
+            raise Halt('登录会话变化，请重新确认任务')
+
+    def wait(self, seconds):
+        self.cancel.wait(max(0, seconds))
+        self.checkpoint()
+
+    def query(self, pools, fn):
+        result = pages(self.client, pools, fn, 50, 'kcrwdm', self.checkpoint)
+        self.checkpoint()
+        if checked(result) != 0 or result.get('partial'):
+            raise Halt('查询不完整，任务停止，请检查登录和已选课程')
+        return result['rows']
+
+    def selected(self):
+        return self.query(POOLS, self.client.query_yxkc)
+
+    def add(self, c):
+        self.checkpoint()
+        result = self.client.add_course(c['kcrwdm'], c['kcmc'],
+                                        xklxdm=c.get('_xklxdm') or c.get('xklxdm') or None)
+        return checked(result), str(result.get('message') or '')
+
+    def replace(self, c, message):
+        old = self.pairs.get(c['kcrwdm'])
+        if not old or CONFLICT.findall(message) != [old.get('kcmc')] or not c.get('kcptdm'):
+            return '冲突与授权不符，已跳过'
+        selected = self.selected()
+        if any(r.get('kcrwdm') == c['kcrwdm'] for r in selected):
+            return '已选上'
+        matches = [r for r in selected if r.get('kcmc') == old['kcmc']]
+        if len(matches) != 1 or any(matches[0].get(k) != old.get(k)
+                                    for k in ('kcrwdm', '_xklxdm', 'jxbdm')):
+            return '原课不唯一或已变化'
+        current = matches[0]
+        rows = self.query([c.get('xklxdm') or self.client.xklxdm],
+                          lambda **kw: self.client.query_kxkc(kcptdm=c['kcptdm'], **kw))
+        targets = [r for r in rows if r.get('kcrwdm') == c['kcrwdm']]
+        if len(targets) != 1 or targets[0].get('kcmc') != c.get('kcmc'):
+            return '目标教学班已变化'
+        count, capacity = (str(targets[0].get(k)) for k in ('jxbrs', 'pkrs'))
+        if not count.isdecimal() or not capacity.isdecimal() or int(count) >= int(capacity):
+            return '等待下一轮'
+        self.log('尝试退选 ' + label(current), 'warn')
+        self.checkpoint()
+        result = self.client.cancel_course(current['kcrwdm'], current.get('jxbdm', ''),
+                                           current['kcmc'], xklxdm=current['_xklxdm'])
+        if checked(result) < 0:
+            return '退课失败，未改选'
+        self.mark(c, '原课已退，请核对结果')
+        self.log('已退选 ' + label(current) + '，尝试改选 ' + label(c), 'warn')
+        try:
+            code, _ = self.add(c)
+            if code >= 0:
+                return '已选上'
+            if code == -401:
+                raise Halt('改选时登录失效')
+            self.checkpoint()
+            self.log('改选失败，核对已选列表后尝试补回原课', 'warn')
+            ids = {r.get('kcrwdm') for r in self.selected()}
+            if c['kcrwdm'] in ids:
+                return '已选上'
+            if current['kcrwdm'] in ids:
+                return '原课仍在'
+            if self.add(current)[0] < 0:
+                raise Halt('补选失败')
+            self.log('已补回原教学班 ' + label(current), 'ok')
+            return '改选失败，已补回原课'
+        except Exception:
+            self.log('退课后未确认恢复，请立即核对 ' + label(current), 'fail')
+            raise
+
+    def enroll(self, c):
+        while True:
+            code, msg = self.add(c)
+            if code >= 0:
+                return '已选上'
+            self.checkpoint()
+            if code != -401:
+                break
+            self.auth_failures += 1
+            if self.auth_failures > 2:
+                raise Halt('重复登录失败，任务停止')
+            session_manager.note_failure(self.client)
+            with self.lock:
+                self.checkpoint()
+                self.state = 'paused'
+                self.log('登录失效，等待当前会话恢复', 'warn')
+            if not session_manager.renew():
+                while True:
+                    self.wait(2)
+                    if session_manager.status()['logged_in']:
+                        break
+            self.wait(self.delay)
+            with self.lock:
+                self.checkpoint()
+                self.state = 'running'
+                self.log('原会话恢复，继续未完成任务')
+        if code == -2 or '上课时间有冲突' in msg:
+            return '已跳过冲突' if self.skip else self.replace(c, msg)
+        if FULL.search(msg):
+            return '等待下一轮'
+        return '未选入 · ' + (msg[:160] or str(code))
+
+    def execute(self):
+        self.checkpoint()
+        if self.start_at:
+            self.log('等待启动 · ' + time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.start_at/1000)))
+            while (delta := self.start_at/1000 - time.time()) > 0:
+                self.wait(min(30, delta))
+            if delta < -60:
+                raise Halt('错过启动时间，未提交')
+        queue = list(self.courses)
+        groups = set()
+        if any(c.get('group') for c in queue):
+            ids = {r.get('kcrwdm') for r in self.selected()}
+            groups = {c['group'] for c in queue if c.get('group') and c['kcrwdm'] in ids}
+        if self.start_at and time.time() - self.start_at/1000 > 60:
+            raise Halt('错过启动时间，未提交')
+        with self.lock:
+            self.checkpoint()
+            self.state = 'running'
+            self.log(f'后台任务启动，共 {len(queue)} 个教学班')
+        for number in range(1, MAX_ROUNDS + 1):
+            retry = []
+            submitted = False
+            for c in queue:
+                self.checkpoint()
+                if c.get('group') in groups:
+                    self.mark(c, '同组已选')
+                    continue
+                if submitted:
+                    self.wait(self.delay)
+                submitted = True
+                with self.lock:
+                    self.round = number
+                    self.mark(c, f'第 {number} 轮')
+                result = self.enroll(c)
+                self.mark(c, result)
+                if result == '已选上':
+                    with self.lock:
+                        self.success += 1
+                        self.log('选课成功 · ' + label(c), 'ok')
+                    if c.get('group'):
+                        groups.add(c['group'])
+                else:
+                    self.log(label(c) + ' · ' + result, 'warn')
+                    if result == '等待下一轮':
+                        retry.append(c)
+            queue = []
+            for c in retry:
+                if c.get('group') in groups:
+                    self.mark(c, '同组已选')
+                else:
+                    queue.append(c)
+            if not queue:
+                return '任务结束'
+            if number < MAX_ROUNDS:
+                self.wait(self.cycle)
+        for c in queue:
+            self.mark(c, '达到上限，未选入')
+        return '已到轮次上限'
+
+    def run(self):
+        state, reason = 'failed', '任务异常，请核对官方系统'
+        try:
+            reason = self.execute()
+            state = 'done'
+        except Halt as exc:
+            reason = str(exc)
+        except Exception:
+            logging.exception('后台任务异常')
+        finally:
+            with self.lock:
+                self.pairs.clear()
+                self.client = None
+                if self.cancel.is_set():
+                    state, reason = 'stopped', '任务已停止'
+                self.state = state
+                for key, text in self.progress.items():
+                    if text.startswith('第 ') or text in ('待处理', '等待下一轮'):
+                        self.progress[key] = '未完成，请核对'
+                self.log(f'{reason}，成功 {self.success} 门', 'info' if state == 'done' else 'warn')
+
+
+class TaskManager:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.current = None
+        self.manual = False
+
+    def snapshot(self, since=None):
+        with self.lock:
+            if self.current:
+                return self.current.snapshot(since)
+            return dict(code=0, state='idle', active=False, id=None)
+
+    def ensure_idle(self):
+        if self.manual or (self.current and self.current.active()):
+            raise Busy('已有操作进行中，请先停止或等待结束')
+
+    def start(self, payload, client):
+        with self.lock:
+            self.ensure_idle()
+            if self.current and payload.get('previous') != self.current.id:
+                raise Busy('其他页面已启动过任务，请核对最新结果')
+            task = Task(payload, client)
+            task.worker.start()
+            self.current = task
+            return task.snapshot()
+
+    def stop(self, task_id):
+        with self.lock:
+            if not self.current or self.current.id != task_id:
+                raise Busy('任务已变化，请刷新状态')
+            self.current.stop()
+            return self.current.snapshot()
+
+
+manager = TaskManager()
+
+
+def when_idle(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        with manager.lock:
+            try:
+                manager.ensure_idle()
+            except Busy as exc:
+                return {'code': -409, 'message': str(exc)}, 409
+            manager.manual = True
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            with manager.lock:
+                manager.manual = False
+    return wrapper

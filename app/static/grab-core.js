@@ -5,7 +5,7 @@
 // ---------- Grab List Management ----------
 
 function addToGrab(kcrwdm, kcmc, jxbmc, teaxms, pkrs, jxbrs, xqjc, xklxdm, kcptdm) {
-    if (grabRunning || grabPausedByAuth) return showTmpMsg('请先停止任务再修改列表');
+    if (grabRunning || commandPending) return showTmpMsg('请先停止任务再修改列表');
     if (grabCourses.some(g => g.kcrwdm === kcrwdm)) return;
     grabCourses.push({
         kcrwdm, kcmc, jxbmc, teaxms,
@@ -20,14 +20,14 @@ function addToGrab(kcrwdm, kcmc, jxbmc, teaxms, pkrs, jxbrs, xqjc, xklxdm, kcptd
 
 function moveGrab(index, offset) {
     const dest = index + offset;
-    if (grabRunning || grabPausedByAuth || !grabCourses[index] || !grabCourses[dest]) return;
+    if (grabRunning || commandPending || !grabCourses[index] || !grabCourses[dest]) return;
     [grabCourses[index], grabCourses[dest]] = [grabCourses[dest], grabCourses[index]];
     renderGrabList();
     return apiSaveGrabList(grabCourses);
 }
 
 function removeGrab(kcrwdm) {
-    if (grabRunning || grabPausedByAuth) return showTmpMsg('请先停止任务再修改列表');
+    if (grabRunning || commandPending) return showTmpMsg('请先停止任务再修改列表');
     replacements.delete(kcrwdm);
     grabCourses = grabCourses.filter(g => g.kcrwdm !== kcrwdm);
     renderGrabList();
@@ -42,14 +42,14 @@ function courseLabel(c) {
 }
 
 async function chooseReplacement(i, button) {
-    if (grabRunning || grabPausedByAuth) return;
+    if (grabRunning || commandPending) return;
     const target = grabCourses[i];
     if (replacements.delete(target.kcrwdm)) return renderGrabList();
     button.disabled = true;
     try {
         const data = await apiQuerySelected();
         const options = checkedRows(data).filter(c => c.kcrwdm && c.kcrwdm !== target.kcrwdm);
-        if (!button.isConnected || grabRunning || grabPausedByAuth) return;
+        if (!button.isConnected || grabRunning || commandPending) return;
         if (!options.length) return alert('没有可配对的已选课程');
         if (!data.session_id) return alert('未能核对会话，请刷新后重试');
         const select = document.createElement('select');
@@ -57,7 +57,7 @@ async function chooseReplacement(i, button) {
         select.add(new Option('请选择允许退选的原课', ''));
         options.forEach((c, index) => select.add(new Option(courseLabel(c), index)));
         select.onchange = () => {
-            if (grabRunning || grabPausedByAuth || !select.value) return;
+            if (grabRunning || commandPending || !select.value) return;
             replacements.set(target.kcrwdm, {...options[select.value], session_id: data.session_id});
             renderGrabList();
         };
@@ -72,19 +72,19 @@ async function chooseReplacement(i, button) {
 let addingBatch = false;
 
 async function addCheckedToGrab() {
-    if (addingBatch || grabRunning || grabPausedByAuth) return showTmpMsg('请等待当前任务结束');
+    if (addingBatch || grabRunning || commandPending) return showTmpMsg('请等待当前任务结束');
     addingBatch = true;
     document.getElementById('btn-grab-start').disabled = true;
     try {
         await collectChecked();
     } finally {
         addingBatch = false;
-        document.getElementById('btn-grab-start').disabled = false;
+        document.getElementById('btn-grab-start').disabled = grabRunning;
     }
 }
 
 async function collectChecked() {
-    if (grabRunning || grabPausedByAuth) return showTmpMsg('请先停止任务再修改列表');
+    if (grabRunning || commandPending) return showTmpMsg('请先停止任务再修改列表');
     const classCbs = document.querySelectorAll('.chk-class:checked');
     const courseCbs = document.querySelectorAll('.chk-course:checked');
     if (!classCbs.length && !courseCbs.length) {
@@ -118,7 +118,7 @@ async function collectChecked() {
         if (!kcptdm) continue;
         try {
             const d = await apiQueryDetail(kcptdm, xklxdm);
-            if (grabRunning || grabPausedByAuth) break;
+            if (grabRunning || commandPending) break;
             checkedRows(d).forEach(row => {
                 if (grabCourses.some(g => g.kcrwdm === row.kcrwdm)) return;
                 grabCourses.push({
@@ -187,32 +187,19 @@ function renderGrabList() {
 
 
 
-// ---------- 有界任务与停止 ----------
-const MAX_ROUNDS = 10;
-let skipConflicts = true;
-let nextRound = [];
-let authFailures = 0;
-let progress = new Map();
-let authorized = new Map();
+// 执行状态以本机后台为准，页面只发送控制请求。
+const progress = new Map();
+let currentTask = null;
+let pollPending = false;
+let commandPending = false;
+let requestGeneration = 0;
+let lastLog = 0;
 
 function readDelay(id, saved) {
     const field = document.getElementById(id);
     const n = Number(saved ?? field.value);
     field.value = Math.max(Number(field.min), Math.min(Number(field.max), n || Number(field.defaultValue)));
     return Number(field.value);
-}
-
-function waitOrStop(ms, signal) {
-    if (signal.aborted) return Promise.resolve();
-    return new Promise(resolve => {
-        const timer = setTimeout(done, ms);
-        function done() {
-            clearTimeout(timer);
-            signal.removeEventListener('abort', done);
-            resolve();
-        }
-        signal.addEventListener('abort', done, {once: true});
-    });
 }
 
 function taskStatus(course, text, cls = 'text-muted') {
@@ -223,11 +210,11 @@ function taskStatus(course, text, cls = 'text-muted') {
     }
 }
 
-function initProgress() {
+function initProgress(items) {
     const list = document.getElementById('progress-list');
     list.replaceChildren();
     progress.clear();
-    for (const c of grabCourses) {
+    for (const c of items) {
         const row = document.createElement('div');
         row.className = 'progress-item';
         const name = document.createElement('span');
@@ -242,16 +229,22 @@ function initProgress() {
 }
 
 function controls(message) {
-    const busy = grabRunning || grabPausedByAuth;
-    document.getElementById('btn-grab-start').disabled = busy;
-    document.getElementById('btn-grab-stop').disabled = !busy;
+    const busy = grabRunning || commandPending || addingBatch;
+    document.getElementById('btn-grab-start').disabled = busy || !currentTask;
+    document.getElementById('btn-grab-stop').disabled = commandPending || !grabRunning ||
+        currentTask?.state === 'stopping';
     document.getElementById('grab-state').textContent = message;
+    document.getElementById('background-task').hidden = !currentTask?.id && !commandPending;
+    document.getElementById('background-state').textContent = message;
+    const stop = document.getElementById('background-stop');
+    stop.hidden = !grabRunning;
+    stop.disabled = document.getElementById('btn-grab-stop').disabled;
     document.querySelectorAll('#clear-start, #grab-tbody button, #grab-tbody select, #page-grab input')
         .forEach(el => el.disabled = busy || el.hasAttribute('data-edge'));
 }
 
-function startGrab() {
-    if (grabRunning || grabPausedByAuth || addingBatch) return;
+async function startGrab() {
+    if (grabRunning || commandPending || addingBatch) return;
     if (!grabCourses.length) return alert('请先加入课程');
     const timeField = document.getElementById('start-at');
     const startAt = timeField.value ? new Date(timeField.value).getTime() : 0;
@@ -259,8 +252,8 @@ function startGrab() {
         (timeField.value && (startAt <= Date.now() || startAt - Date.now() > 86400000))) {
         return alert('请选择未来 24 小时内的本机时间，或清空时间立即执行');
     }
-    skipConflicts = document.getElementById('f-skip-conflict').checked;
-    authorized = skipConflicts ? new Map() : new Map(replacements);
+    const skipConflicts = document.getElementById('f-skip-conflict').checked;
+    const authorized = skipConflicts ? new Map() : new Map(replacements);
     if (authorized.size) {
         const before = [...authorized.values()].map(o => o.kcrwdm);
         if (new Set(before).size !== before.length) {
@@ -275,236 +268,122 @@ function startGrab() {
         if (!confirm('仅授权本次任务以下配对。退课有丢失名额的风险，改选失败时将尝试补回原课，无法保证成功。\n\n' +
                      pairs.join('\n\n') + '\n\n确认启动？')) return;
     }
-    grabQueue = [...grabCourses];
-    nextRound = [];
-    grabSucceeded = [];
-    grabSkipped = [];
-    authFailures = 0;
-    grabAttempt = 1;
-    grabStop = false;
-    document.getElementById('progress-card').style.display = 'block';
-    document.getElementById('status-log').replaceChildren();
-    initProgress();
-    taskSession = null;
-    addLog('info', '已创建任务，共 ' + grabQueue.length + ' 个教学班');
-    return runGrabCycle(startAt);
+    const delay = readDelay('f-req-delay');
+    const cycle = readDelay('f-cycle-delay');
+    localStorage.setItem('grab_req_delay', delay);
+    localStorage.setItem('grab_cycle_delay', cycle);
+    localStorage.setItem('grab_skip_conflict', skipConflicts ? '1' : '0');
+    await sendCommand('/start', {previous:currentTask?.id, items:grabCourses, delay, cycle, startAt, skip:skipConflicts,
+                                 pairs:Object.fromEntries(authorized)});
 }
 
 function stopGrab() {
-    grabStop = true;
-    grabController?.abort();
-    addLog('warn', '停止后不再提交新操作，已发出的请求请核对结果');
-    if (!grabRunning) {
-        grabPausedByAuth = false;
-        finishGrab();
-    } else controls('等待当前操作结束');
+    if (currentTask?.active) return sendCommand('/stop', {id:currentTask.id});
 }
 
-function resumeGrabIfPaused() {
-    if (!grabPausedByAuth || grabRunning || grabStop) return;
-    grabPausedByAuth = false;
-    addLog('info', '登录已恢复，继续未完成任务');
-    return runGrabCycle();
-}
-
-async function runGrabCycle(startAt = 0) {
-    grabRunning = true;
-    grabController = new AbortController();
-    const signal = grabController.signal;
-    controls('任务进行中');
+async function sendCommand(path, payload) {
+    if (commandPending) return;
+    commandPending = true;
+    requestGeneration++;
+    controls('正在联系后台…');
     try {
-        const req = readDelay('f-req-delay');
-        const cycle = readDelay('f-cycle-delay');
-        localStorage.setItem('grab_req_delay', req);
-        localStorage.setItem('grab_cycle_delay', cycle);
-        localStorage.setItem('grab_skip_conflict', skipConflicts ? '1' : '0');
-        if (startAt) {
-            const state = await apiSessionStatus();
-            if (signal.aborted) return;
-            if (!state.session_id) throw new Error('请先登录再设置定时任务');
-            taskSession = state.session_id;
-            const when = new Date(startAt).toLocaleString();
-            controls('等待启动 · ' + when);
-            addLog('info', '定时启动 · ' + when);
-            await waitForStart(startAt, signal);
-            if (signal.aborted) return;
-            controls('任务进行中');
-        }
-        if (grabQueue.some(c => c.group) || nextRound.some(c => c.group)) {
-            const data = await apiQuerySelected(signal);
-            if (signal.aborted) return;
-            const rows = checkedRows(data);
-            if (!data.session_id || (taskSession && taskSession !== data.session_id)) {
-                throw new Error('会话已改变，请重新确认任务');
-            }
-            taskSession = data.session_id;
-            excludeSelectedGroups(rows);
-        }
-        if (startAt && Date.now() - startAt > 60000) throw new Error('错过启动时间，未提交');
-        while (!grabStop && grabQueue.length) {
-            const c = grabQueue[0];
-            taskStatus(c, '第 ' + grabAttempt + ' 轮');
-            const outcome = await attemptEnroll(c, signal);
-            if (outcome === 'auth' && grabStop) break;
-            if (outcome === 'auth') {
-                if (++authFailures > 2) throw new Error('多次登录失败，已停止');
-                const renewal = await apiRenewSession();
-                if (grabStop) break;
-                if (renewal.code === 0) {
-                    await waitOrStop(req, signal);
-                    continue;
-                }
-                grabPausedByAuth = true;
-                setLoginStatus(false);
-                break;
-            }
-            if (outcome === 'stop') {
-                grabStop = true;
-                break;
-            }
-            grabQueue.shift();
-            if (outcome === 'success') {
-                grabSucceeded.push(c);
-                taskStatus(c, '已选上', 'text-green');
-                addLog('ok', '选课成功 · ' + courseLabel(c));
-                notifyTask('成功选入一门课程，请核对结果');
-                if (c.group) dropAlternatives(new Set([c.group]));
-            } else if (outcome === 'retry') {
-                nextRound.push(c);
-                taskStatus(c, '等待下一轮');
-            } else {
-                grabSkipped.push(c);
-                taskStatus(c, outcome, 'text-orange');
-                addLog('warn', courseLabel(c) + ' · ' + outcome);
-            }
-            if (grabStop) break;
-            if (grabQueue.length) {
-                await waitOrStop(req, signal);
-            } else if (nextRound.length && grabAttempt < MAX_ROUNDS) {
-                grabQueue = nextRound;
-                nextRound = [];
-                grabAttempt++;
-                await waitOrStop(cycle, signal);
-            }
+        if (path === '/start' && await saveQueue === false) throw new Error('列表未保存，请刷新后核对');
+        const task = await taskRequest(path, payload);
+        commandPending = false;
+        applyTask(task);
+        if (path === '/start' && !task.active) {
+            replacements.clear();
+            renderGrabList();
+            notifyTask(taskTitle(task) + '，请核对结果');
         }
     } catch (error) {
-        grabStop = true;
-        if (error.name !== 'AbortError') addLog('fail', error.message + '，请核对官方系统');
-    } finally {
-        grabRunning = false;
-        grabController = null;
-        finishGrab();
+        commandPending = false;
+        showTmpMsg(error.message + '，请核对后台状态');
+        controls('重新核对后台状态…');
+        await refreshTask(true);
     }
 }
 
-function finishGrab() {
-    if (grabPausedByAuth) {
-        controls('登录失效，已暂停');
-        notifyTask('登录失效，任务已暂停');
-        addLog('warn', '登录恢复后继续，可按停止取消');
+async function refreshTask(force = false) {
+    if (commandPending || (pollPending && !force)) return;
+    const generation = requestGeneration;
+    pollPending = true;
+    try {
+        const version = !force && currentTask?.version;
+        const data = await taskRequest(version ? '?since=' + encodeURIComponent(version) : '');
+        if (generation !== requestGeneration) return;
+        if (!data.unchanged) applyTask(data);
+        else if (document.getElementById('grab-state').textContent !== taskTitle(currentTask)) {
+            controls(taskTitle(currentTask));
+        }
+    } catch {
+        if (generation !== requestGeneration) return;
+        controls('后台连接中断，正在重连，请勿重复启动');
+        document.getElementById('btn-grab-start').disabled = true;
+    } finally {
+        pollPending = false;
+    }
+}
+
+function taskTitle(task) {
+    if (task.state === 'waiting') return '等待启动 · ' + new Date(task.startAt).toLocaleString();
+    if (task.state === 'running') return '后台执行中 · 第 ' + Math.max(1,task.round) + ' 轮';
+    if (task.state === 'done') return '任务结束 · 成功 ' + task.success + ' 门';
+    return ({idle:'就绪', paused:'登录失效，等待原会话恢复', stopping:'正在停止',
+             stopped:'任务已停止', failed:'任务中断，请核对日志'})[task.state];
+}
+
+function applyTask(task) {
+    const previous = currentTask;
+    currentTask = task;
+    grabRunning = task.active;
+    if (!task.id) {
+        if (previous?.id) {
+            document.getElementById('progress-card').style.display = 'none';
+            document.getElementById('status-log').replaceChildren();
+            document.getElementById('export-log').disabled = true;
+            replacements.clear();
+            renderGrabList();
+        }
+        if (previous?.state !== 'idle' || document.getElementById('grab-state').textContent !== '就绪') {
+            controls('就绪');
+        }
         return;
     }
-    const reason = grabStop ? '任务已停止' : nextRound.length ? '已到轮次上限' : '任务结束';
-    for (const c of [...grabQueue, ...nextRound]) taskStatus(c, '未完成，请核对', 'text-orange');
-    authorized.clear();
-    controls(reason);
-    notifyTask(reason + '，成功 ' + grabSucceeded.length + ' 门，请核对结果');
-    addLog('info', reason + '，成功 ' + grabSucceeded.length + '，跳过 ' + grabSkipped.length);
-}
-
-function requireResult(data) {
-    if (!Number.isInteger(data?.code) || [-429, -502, -503, -409].includes(data.code)) {
-        throw new Error(data?.message || '返回结果不明');
-    }
-    return data;
-}
-
-async function attemptEnroll(c, signal) {
-    if (signal.aborted) return 'stop';
-    const pairSession = authorized.get(c.kcrwdm)?.session_id;
-    if (pairSession && taskSession && pairSession !== taskSession) throw new Error('替换授权已失效');
-    const d = requireResult(await apiAddCourse(c.kcrwdm, c.kcmc, c.xklxdm, false,
-                                             pairSession || taskSession));
-    if (d.code >= 0) return 'success';
-    if (signal.aborted) return 'stop';
-    if (d.code === -401) return 'auth';
-    const message = d.message || '';
-    if (d.code === -2 || message.includes('上课时间有冲突')) {
-        if (skipConflicts) return '已跳过冲突';
-        if (authorized.has(c.kcrwdm)) return attemptReplace(c, message, signal);
-        return '需人工确认，已跳过';
-    }
-    addLog('info', courseLabel(c) + ' · ' + (message || '提交失败'));
-    return /已满|满额|余量不足|无余量|名额不足|人数已达/.test(message) ? 'retry' : '未选入';
-}
-
-async function selectedFor(original, signal) {
-    const d = await apiQuerySelected(signal);
-    const rows = checkedRows(d);
-    if (!original.session_id || d.session_id !== original.session_id) {
-        throw new Error('登录会话变化，替换授权已失效');
-    }
-    return rows;
-}
-
-async function attemptReplace(c, message, signal) {
-    const original = authorized.get(c.kcrwdm);
-    const names = [...message.matchAll(/与\s*您的《([^》]+)》上课时间有冲突/g)];
-    if (!original || names.length !== 1 || names[0][1] !== original.kcmc ||
-        !original.kcrwdm || original.kcrwdm === c.kcrwdm || !c.kcptdm) return '冲突与授权不符';
-    const selected = await selectedFor(original, signal);
-    if (signal.aborted) return 'stop';
-    if (selected.some(r => r.kcrwdm === c.kcrwdm)) return 'success';
-    const matches = selected.filter(r => r.kcmc === original.kcmc);
-    const current = matches[0];
-    if (matches.length !== 1 || current.kcrwdm !== original.kcrwdm ||
-        current._xklxdm !== original._xklxdm || current.jxbdm !== original.jxbdm) {
-        return '原课不唯一或已变化';
-    }
-    const detail = await apiQueryDetail(c.kcptdm, c.xklxdm, signal);
-    const targets = checkedRows(detail).filter(r => r.kcrwdm === c.kcrwdm);
-    if (signal.aborted) return 'stop';
-    if (targets.length !== 1 || targets[0].kcmc !== c.kcmc) return '目标教学班已变化';
-    const {jxbrs, pkrs} = targets[0];
-    if (!/^\d+$/.test(jxbrs) || !/^\d+$/.test(pkrs) || Number(jxbrs) >= Number(pkrs)) return 'retry';
-
-    // 写请求一旦发出就等待结果。停止只中止读请求和后续步骤。
-    const id = original.session_id;
-    addLog('info', '尝试退选 ' + courseLabel(current));
-    const cancel = requireResult(await apiCancelCourse(current.kcrwdm, current.kcmc,
-                                                       current._xklxdm, current.jxbdm, id));
-    if (cancel.code === -401) return 'auth';
-    if (cancel.code < 0) return '退课失败，未改选 · ' + (cancel.message || cancel.code);
-    addLog('warn', '已退选 ' + courseLabel(current));
-    try {
-        if (signal.aborted) return 'stop';
-        addLog('info', '尝试改选 ' + courseLabel(c));
-        const result = requireResult(await apiAddCourse(c.kcrwdm, c.kcmc, c.xklxdm, false, id));
-        if (result.code >= 0) return 'success';
-        if (result.code === -401) throw new Error('登录失效，请立即核对已选课程');
-        if (signal.aborted) return 'stop';
-        addLog('warn', '目标课未选入，正在核对已选课程并尝试补回原课');
-        const rows = await selectedFor(original, signal);
-        if (signal.aborted) return 'stop';
-        if (rows.some(r => r.kcrwdm === c.kcrwdm)) return 'success';
-        if (rows.some(r => r.kcrwdm === current.kcrwdm)) return '原课仍在';
-        const restore = requireResult(await apiAddCourse(current.kcrwdm, current.kcmc,
-                                                        current._xklxdm, false, id));
-        if (restore.code >= 0) {
-            addLog('ok', '已补回原教学班 ' + courseLabel(current));
-            return '改选失败，已补回原课';
+    if (task.id !== previous?.id) {
+        lastLog = 0;
+        document.getElementById('progress-card').style.display = 'block';
+        document.getElementById('status-log').replaceChildren();
+        initProgress(task.items);
+        if (task.active) {
+            replacements.clear();
+            grabCourses = task.items;
+            renderGrabList();
+            document.getElementById('f-req-delay').value = task.delay;
+            document.getElementById('f-cycle-delay').value = task.cycle;
+            document.getElementById('f-skip-conflict').checked = task.skip;
         }
-        throw new Error('补选失败 · ' + (restore.message || '请检查原课名额'));
-    } catch (error) {
-        addLog('fail', '退课后未确认恢复 · ' + courseLabel(current) + ' · ' + error.message);
-        return 'stop';
-    } finally {
-        if (signal.aborted) addLog('warn', '已发出退选请求，请立即核对原课和目标课');
+    }
+    for (const c of task.items) {
+        const text = task.progress[c.kcrwdm];
+        taskStatus(c, text, text === '已选上' ? 'text-green' : task.active ? 'text-muted' : 'text-orange');
+    }
+    for (const log of task.logs) {
+        if (log.n <= lastLog) continue;
+        addLog(log.level, log.text, log.time);
+        lastLog = log.n;
+    }
+    controls(taskTitle(task));
+    if (task.id === previous?.id && previous.active && !task.active) {
+        notifyTask(taskTitle(task) + '，请核对结果');
+    } else if (task.id === previous?.id && task.success > previous.success) {
+        notifyTask('成功选入课程，请核对结果');
+    } else if (task.state === 'paused' && previous?.state !== 'paused') {
+        notifyTask('登录失效，任务已暂停');
     }
 }
 
 let notificationsEnabled = false;
-let taskSession = null;
 
 async function toggleNotifications() {
     const button = document.getElementById('notify-toggle');
@@ -531,40 +410,9 @@ function notifyTask(body) {
     }
 }
 
-async function waitForStart(startAt, signal) {
-    while (!signal.aborted && Date.now() < startAt) {
-        await waitOrStop(Math.min(30000, startAt - Date.now()), signal);
-    }
-    if (!signal.aborted && Date.now() - startAt > 60000) throw new Error('错过启动时间，未提交');
-}
-
 function setGroup(index, field) {
-    if (grabRunning || grabPausedByAuth) return;
+    if (grabRunning || commandPending) return;
     field.value = field.value.trim();
     grabCourses[index].group = field.value;
     return apiSaveGrabList(grabCourses);
-}
-
-// 本轮尚未处理的候选和已排入下一轮的候选都必须移除。
-function dropAlternatives(groups) {
-    function keep(c) {
-        if (!c.group || !groups.has(c.group)) return true;
-        taskStatus(c, '同组已选', 'text-orange');
-        grabSkipped.push(c);
-        addLog('info', '同组已有课程，跳过 ' + courseLabel(c));
-        return false;
-    }
-    grabQueue = grabQueue.filter(keep);
-    nextRound = nextRound.filter(keep);
-}
-
-function excludeSelectedGroups(rows) {
-    const ids = new Set(rows.map(r => r.kcrwdm));
-    const groups = new Set(grabCourses.filter(c => c.group && ids.has(c.kcrwdm)).map(c => c.group));
-    if (groups.size) dropAlternatives(groups);
-    if (!grabQueue.length && nextRound.length && grabAttempt < MAX_ROUNDS) {
-        grabQueue = nextRound;
-        nextRound = [];
-        grabAttempt++;
-    }
 }
