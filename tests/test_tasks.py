@@ -141,9 +141,8 @@ class Tasks(unittest.TestCase):
 
     def test_preview_batch_read_only(self):
         self.client.query_yxkc.return_value = dict(rows=[OLD])
-        with patch.object(web, '_make_client', return_value=self.client):
-            response = self.app.test_client().post('/api/task/preview', json={
-                'items': [NEW, dict(NEW, kcrwdm='other', xqjc='星期三01,02节')]})
+        response = self.app.test_client().post('/api/task/preview', json={
+            'items': [NEW, dict(NEW, kcrwdm='other', xqjc='星期三01,02节')]})
         result = response.get_json()
         self.assertEqual(result['previews']['new']['matches'][0]['kcrwdm'], 'old')
         self.assertEqual(result['previews']['other']['status'], 'none')
@@ -409,6 +408,15 @@ class Tasks(unittest.TestCase):
         self.client.query_yxkc.side_effect = [dict(rows=[OLD])] + [dict(rows=[])] * 3 + [
             dict(rows=[], total=1)]
         self.assertEqual(self.run_now()['state'], 'failed')
+        self.assertEqual(self.client.add_course.call_count, 2)
+
+    def test_overlap_after_drop_blocks_restore(self):
+        self.replacement()
+        batch = [dict(kcrwdm=str(n)) for n in range(50)]
+        self.client.query_yxkc.side_effect = [dict(rows=[OLD])] + [dict(rows=[])] * 3 + [
+            dict(rows=batch, total=51), dict(rows=batch[-1:], total=51)] + [dict(rows=[])] * 3
+        self.assertEqual(self.run_now()['state'], 'failed')
+        self.assertEqual(self.client.cancel_course.call_count, 1)
         self.assertEqual(self.client.add_course.call_count, 2)
 
     def test_alternate_message_key(self):

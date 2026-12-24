@@ -61,6 +61,12 @@ python tests/browser_smoke.py
 | 刷新页面后如何恢复进度？ | [网页控制](app/static/grab-core.js)、[请求封装](app/static/api.js) | [网页测试](tests/tasks.test.js) 检查任务编号、版本与日志去重 |
 | 浏览器状态与业务会话如何衔接？ | [会话管理](app/session_manager.py)、[浏览器会话](app/browser_session.py) | 阅读[会话架构与历史观察](docs/cookie-session-architecture.md)，以模拟响应分析失效路径 |
 
+### v3.0.9 的数据一致性检查
+
+- [分页处理](app/pagination.py) 在每个课程池内检查编号、重复项和已声明的总数，再合并不同池的结果。查询不完整时，后台任务会停止依赖这次查询的操作。未提供总数时仍按末页条数判断结束，无法识别所有上游漏项。
+- [列表与任务接口](app/routes/plans.py) 通过 GET `/api/grab_list` 同时返回 `data` 和 `revision`。POST 需带上 `items` 和读取到的 `revision`。旧存档初始版本为 0。版本不匹配或缺失时返回 HTTP 409。请先记下本页未保存的修改，再刷新核对。升级后请刷新所有已打开的页面。
+- [浏览器生命周期](app/browser_lifecycle.py) 区分启动、运行、关闭中和已关闭。关闭超时后，原线程退出前无法切换模式。会话、课程和任务路由分别放在 [routes](app/routes) 下，网页入口仍在 [web.py](app/web.py)。
+
 ### 课堂讨论
 
 1. 将模拟请求的返回顺序反过来，旧响应为什么不能覆盖新任务的状态？

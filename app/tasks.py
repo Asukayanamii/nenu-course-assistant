@@ -12,6 +12,7 @@ from functools import wraps
 from . import session_manager, storage
 from .pagination import pages, POOLS
 from .conflicts import preview
+from .course_list import clean_items
 from .diagnostics import brief, describe
 
 ACTIVE = {'waiting', 'running', 'paused', 'stopping'}
@@ -52,24 +53,6 @@ def checked(result):
     if code in (-429, 429) or (code < 0 and RATE_LIMIT.search(str(result.get('message') or result.get('msg') or ''))):
         raise Halt('服务限流，请停止操作')
     return code
-
-
-def clean_items(items):
-    cleaned = []
-    for item in items:
-        cleaned.append({
-            'kcrwdm': item.get('kcrwdm', ''),
-            'kcmc': item.get('kcmc', ''),
-            'jxbmc': item.get('jxbmc', ''),
-            'teaxms': item.get('teaxms', ''),
-            'pkrs': item.get('pkrs', 0),
-            'jxbrs': item.get('jxbrs', 0),
-            'xqjc': item.get('xqjc', ''),
-            'xklxdm': item.get('xklxdm', ''),
-            'kcptdm': item.get('kcptdm', ''),
-            'group': str(item.get('group') or '').strip()[:24],
-        })
-    return cleaned
 
 
 class Task:

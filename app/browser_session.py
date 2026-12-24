@@ -15,6 +15,8 @@ import queue
 import threading
 import time
 
+from .browser_lifecycle import BrowserController
+
 logger = logging.getLogger(__name__)
 
 PROFILE_DIR_NAME = 'browser-profile'
@@ -26,9 +28,7 @@ MIN_PROBE_GAP = 5           # 两次网络校验的最小间隔，避免频繁�
 BROWSER_CHANNELS = ('msedge', 'chrome', None)
 VIEWPORT = {'width': 1280, 'height': 860}
 
-_cmd_queue = queue.Queue()
 _lock = threading.RLock()
-_worker = None
 _login_handler = None
 
 _state = {
@@ -147,39 +147,43 @@ class _BrowserWorker(threading.Thread):
         super().__init__(name='browser-session', daemon=True)
         self.headless = headless
         self._ctx = None
-        self._ready = threading.Event()
-        self._error = ''
+        self.commands = queue.Queue()
+        self.stopping = threading.Event()
+        self.ready = threading.Event()
+        self.error = ''
         self._was_ok = False
         self._last_key = None
         self._last_probe = 0.0
 
     # -- 生命周期 --
 
+    def request_stop(self):
+        if not self.stopping.is_set():
+            self.stopping.set()
+            self.commands.put(('close', None))
+
     def run(self):
         try:
             from playwright.sync_api import sync_playwright
-        except ImportError as e:
-            self._error = f'未安装 Playwright，无法使用内置浏览器（{e}）'
-            self._ready.set()
-            return
-
-        try:
             with sync_playwright() as p:
-                self._launch(p)
-                self._ready.set()
-                with _lock:
-                    _state['open'] = True
-                    _state['headless'] = self.headless
-                    _state['message'] = ''
-                self._loop()
+                try:
+                    self._launch(p)
+                    if self.stopping.is_set():
+                        return
+                    with _lock:
+                        _state.update(open=True, headless=self.headless, message='', opened_at=time.time())
+                    self.ready.set()
+                    self._loop()
+                finally:
+                    self._close()
         except Exception as e:
-            self._error = str(e)
+            self.error = str(e)
             logger.warning('内置浏览器异常退出: %s', e)
         finally:
-            self._ready.set()
+            self.stopping.set()
+            self.ready.set()
             with _lock:
-                _state['open'] = False
-                _state['logged_in'] = False
+                _state.update(open=False, logged_in=False)
 
     def _launch(self, p):
         profile = profile_dir()
@@ -226,19 +230,17 @@ class _BrowserWorker(threading.Thread):
         last_poll = 0.0
         while True:
             try:
-                cmd, reply = _cmd_queue.get(timeout=0.2)
+                cmd, reply = self.commands.get(timeout=0.2)
             except queue.Empty:
                 cmd = None
             if cmd == 'close':
-                self._close()
-                reply.put(('closed', None))
                 return
             if cmd == 'harvest':
-                reply.put(('ok', _harvest(self._ctx)))
+                reply.put(_harvest(self._ctx))
                 continue
             if cmd == 'refresh':
                 # 整段结果作为载荷返回，交由调用方判断成功与否
-                reply.put(('refresh', self._refresh()))
+                reply.put(self._refresh())
                 continue
 
             now = time.time()
@@ -263,6 +265,8 @@ class _BrowserWorker(threading.Thread):
         self._last_probe = now
 
         ok = _probe(jar)
+        if self.stopping.is_set():
+            return
         with _lock:
             _state['logged_in'] = ok
             if ok:
@@ -277,16 +281,18 @@ class _BrowserWorker(threading.Thread):
     def _refresh(self):
         """让浏览器重新走一遍选课系统入口（CAS 免密），换出新会话后导出"""
         if self._ctx is None:
-            return ('error', '浏览器未运行')
+            return False, '浏览器未运行'
         try:
             page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
             page.goto(START_URL, wait_until='domcontentloaded', timeout=60000)
             page.wait_for_timeout(1200)
         except Exception as e:
             logger.warning('浏览器刷新页面失败: %s', e)
-            return ('error', str(e))
+            return False, '页面刷新失败'
         jar = _harvest(self._ctx)
         ok = _probe(jar)
+        if self.stopping.is_set():
+            return False, '浏览器正在关闭'
         with _lock:
             _state['logged_in'] = ok
             if ok:
@@ -296,50 +302,30 @@ class _BrowserWorker(threading.Thread):
             self._last_key = _jar_key(jar)
             self._last_probe = time.time()
             _adopt(jar)
-        return ('ok', jar) if ok else ('fail', jar)
+        return (True, jar) if ok else (False, '登录校验失败')
 
 
 # ---------- 对外接口 ----------
 
+_controller = BrowserController(_BrowserWorker)
+
+
 def status():
     with _lock:
         st = dict(_state)
-    worker = _worker
+    phase = _controller.phase(_controller.worker)
     reason = unavailable_reason()
     st['available'] = not reason
     st['reason'] = reason
-    st['running'] = bool(worker and worker.is_alive())
+    st.update(phase=phase, running=phase != 'closed')
     return st
 
 
-def _wait_ready(worker, timeout):
-    if not worker._ready.wait(timeout):
-        return False, '浏览器启动超时'
-    if worker._error:
-        return False, worker._error
-    return True, ''
-
-
 def start(headless=True, timeout=OPEN_TIMEOUT):
-    """启动内置浏览器（幂等）。headless=True 时后台静默运行"""
-    global _worker
     reason = unavailable_reason()
     if reason:
         return False, reason
-    with _lock:
-        if _worker and _worker.is_alive():
-            if _worker.headless == headless:
-                return True, ''
-            _stop_locked()
-        _worker = _BrowserWorker(headless=headless)
-        worker = _worker
-    worker.start()
-    ok, msg = _wait_ready(worker, timeout)
-    if not ok:
-        with _lock:
-            if _worker is worker:
-                _worker = None
-    return ok, msg
+    return _controller.start(headless, timeout)
 
 
 def open_login(timeout=OPEN_TIMEOUT):
@@ -351,49 +337,16 @@ def open_login(timeout=OPEN_TIMEOUT):
 
 
 def harvest(timeout=CMD_TIMEOUT):
-    return _send('harvest', timeout)
+    return _controller.send('harvest', timeout)
 
 
 def refresh(timeout=CMD_TIMEOUT):
     """让浏览器重建会话，返回 (是否成功, Cookie 列表或错误信息)；无响应返回 (None, None)"""
-    result = _send('refresh', timeout)
+    result = _controller.send('refresh', timeout)
     if not isinstance(result, tuple) or len(result) != 2:
         return None, None
     return result
 
 
-def _send(cmd, timeout):
-    worker = _worker
-    if not worker or not worker.is_alive():
-        return None
-    reply = queue.Queue()
-    _cmd_queue.put((cmd, reply))
-    try:
-        _, payload = reply.get(timeout=timeout)
-    except queue.Empty:
-        logger.warning('浏览器命令 %s 超时', cmd)
-        return None
-    return payload
-
-
-def _stop_locked():
-    global _worker
-    worker = _worker
-    if not worker or not worker.is_alive():
-        _worker = None
-        return
-    reply = queue.Queue()
-    _cmd_queue.put(('close', reply))
-    try:
-        reply.get(timeout=10)
-    except queue.Empty:
-        logger.warning('关闭浏览器超时')
-    _worker = None
-
-
-def close():
-    with _lock:
-        _stop_locked()
-    with _lock:
-        _state['open'] = False
-        _state['logged_in'] = False
+def close(timeout=10):
+    return _controller.close(timeout)

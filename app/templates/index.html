@@ -386,6 +386,7 @@ table tr:hover td { background: #fafbfc; }
 <div id="page-grab" class="page">
     <div class="card">
         <h3>选课任务 <span class="badge" id="grab-count">0 门</span> <span class="badge">每轮从上往下执行</span> <button class="btn btn-outline btn-sm" id="refresh-previews" onclick="refreshPreviews()">刷新冲突预览</button></h3>
+        <p id="list-warning" class="text-orange" role="alert" hidden></p>
         <p style="color:#1a3a6b;margin-bottom:10px"><strong>本机后台执行</strong>　刷新或关闭网页后任务仍会继续。请先点击「停止」再退出程序。重新打开同一地址可查看进度和最近日志。</p>
         <p class="text-muted" style="margin-bottom:10px">填写相同组名的教学班只选一门，留空则独立处理。已选中任一候选时自动跳过同组其余课程。</p>
         <div style="overflow-x:auto;margin-bottom:12px">
@@ -479,6 +480,7 @@ table tr:hover td { background: #fafbfc; }
 
 <script src="/static/state.js"></script>
 <script src="/static/api.js"></script>
+<script src="/static/grab-list.js"></script>
 <script src="/static/grab-core.js"></script>
 <script src="/static/ui.js"></script>
 

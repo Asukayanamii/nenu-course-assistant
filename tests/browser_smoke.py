@@ -53,7 +53,7 @@ def smoke():
                       start_heartbeat=lambda:None), patch('main._resume_browser'), patch(
         'requests.Session.request', side_effect=AssertionError('external request')
     ):
-        storage.save_grab_list(saved)
+        storage.save_grab_list(saved, expected_revision=0)
         with make_server('127.0.0.1', 0, create_app(), threaded=True) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -213,6 +213,16 @@ def interact(url, writes, dialogs, errors, entered, release):
         page.evaluate("for(let i=0; i<505; i++) addLog('info', String(i))")
         assert page.locator('#status-log > div').count() == 500
         assert page.get_by_role('button', name='下移').last.is_disabled()
+        other = context.new_page()
+        other.set_default_timeout(5000)
+        other.goto(url)
+        other.wait_for_function('listRevision !== null')
+        assert page.evaluate('apiSaveGrabList(grabCourses)')
+        assert not other.evaluate('apiSaveGrabList([])')
+        other.click('#nav-grab')
+        other.locator('#list-warning', has_text='列表版本已变化').wait_for()
+        assert storage.get_grab_list()
+        other.close()
         assert not errors, errors
         print('PASS: Flask + Edge, scheduled reload, stop, close page, restore, reopen, export')
         browser.close()

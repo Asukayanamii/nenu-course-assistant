@@ -210,12 +210,14 @@ app/storage.py          Cookie 多域模型、分类规则、JSON 持久化
 app/client.py           课务 API 客户端：失效检测、票根续期、请求重试
       │   （纯请求层，不碰存储；续期成功通过回调通知上层）
       │
+app/browser_lifecycle.py  管理启动、关闭和线程独立命令队列，退出超时保留原线程
 app/browser_session.py  浏览器工作线程：承载 Playwright、采集 Cookie、校验、刷新
       │   （通过命令队列与主线程通信，因 Playwright 对象不可跨线程）
       │
 app/session_manager.py  共享会话单例：模式管理、保活心跳、节流落盘、自动关闭
       │
-app/web.py              Flask 路由：对外暴露状态与操作接口
+app/web.py              注册 Flask 蓝图
+app/routes/sessions.py  对外暴露会话状态与操作接口
       │
 app/static/*.js         前端：状态展示与交互
 ```

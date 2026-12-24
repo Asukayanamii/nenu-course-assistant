@@ -11,7 +11,9 @@ def pages(client, pools, query, size, key=None, checkpoint=None):
                        partial=bool(rows))
 
     for pool in dict.fromkeys(pools):
-        signatures = set()
+        # 同一教学班可同时出现在不同课程池。先分池校验，再全局去重。
+        pool_ids = set()
+        expected = None
         for page in range(1, 101):
             if checkpoint:
                 checkpoint()
@@ -28,22 +30,35 @@ def pages(client, pools, query, size, key=None, checkpoint=None):
             batch = result.get('rows')
             if not isinstance(batch, list) or not all(isinstance(r, dict) for r in batch):
                 return failure(-502, '分页数据缺失')
-            signature = tuple(str(r.get('kcrwdm') or r.get('kcptdm') or r.get('kcbh') or r)
-                              for r in batch)
-            if signature in signatures:
-                return failure(-502, '收到重复分页，查询已停止')
-            signatures.add(signature)
+            if 'total' in result:
+                raw = str(result['total']).strip()
+                if not raw.isdecimal() or len(raw) > 18:
+                    return failure(-502, '分页总数异常')
+                if expected is not None and expected != int(raw):
+                    return failure(-502, '查询过程中课程总数发生变化')
+                expected = int(raw)
+            if len(batch) > size:
+                return failure(-502, '分页数据超过请求条数')
             for row in batch:
-                value = row.get(key) if key else None
-                if value and value in seen:
+                value = row.get(key or 'kcrwdm')
+                if type(value) not in (str, int) or not str(value).strip():
+                    return failure(-502, '分页数据缺少有效课程编号')
+                identity = str(value).strip()
+                if identity in pool_ids:
+                    return failure(-502, '同一课程池返回重复记录')
+                pool_ids.add(identity)
+                if key and identity in seen:
                     continue
-                if value:
-                    seen.add(value)
+                seen.add(identity)
                 rows.append({**row, '_xklxdm': pool})
-            if len(batch) < size:
-                total = str(result.get('total', ''))
-                if total.isdecimal() and int(total) > (page - 1) * size + len(batch):
+            if expected is not None:
+                if len(pool_ids) > expected:
+                    return failure(-502, '返回条数超过已声明的总数')
+                if len(pool_ids) == expected:
+                    break
+                if len(batch) < size:
                     return failure(-502, '返回条数少于已声明的总数')
+            elif len(batch) < size:
                 break
         else:
             return failure(-502, '超过分页上限，请缩小查询范围')

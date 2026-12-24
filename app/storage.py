@@ -180,12 +180,25 @@ def save_settings(cfg):
         _update(settings={**get_settings(), **cfg})
 
 
+def grab_list_snapshot():
+    data = load()
+    return data.get('grab_list', []), data.get('grab_revision', 0)
+
+
 def get_grab_list():
-    return load().get('grab_list', [])
+    return grab_list_snapshot()[0]
 
 
-def save_grab_list(items):
-    _update(grab_list=items)
+def save_grab_list(items, *, expected_revision):
+    """单个程序实例内，版本核对和落盘不可分割。"""
+    with _lock:
+        data = load()
+        current = data.get('grab_revision', 0)
+        if type(expected_revision) is not int or expected_revision != current:
+            return None
+        data.update(grab_list=items, grab_revision=current + 1)
+        save(data)
+        return current + 1
 
 
 def get_config():

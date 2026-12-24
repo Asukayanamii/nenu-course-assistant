@@ -105,29 +105,6 @@ async function apiCancelCourse(kcrwdm, kcmc, xklxdm, jxbdm, session_id) {
     return await r.json();
 }
 
-// ---------- Grab List Persistence ----------
-async function apiLoadGrabList() {
-    const r = await fetch('/api/grab_list');
-    return await r.json();
-}
-
-// 保留编辑顺序，防止慢请求覆盖最新列表。
-let saveQueue = Promise.resolve();
-function apiSaveGrabList(items) {
-    const body = JSON.stringify({items});
-    saveQueue = saveQueue.then(async () => {
-        const r = await fetch('/api/grab_list', {
-            method: 'POST', headers: {'Content-Type': 'application/json'}, body
-        });
-        if (!r.ok || (await r.json()).code !== 0) throw new Error('保存失败');
-        return true;
-    }).catch(() => {
-        showTmpMsg('列表未保存，请检查后台任务或刷新页面');
-        return false;
-    });
-    return saveQueue;
-}
-
 async function taskRequest(path, body) {
     const r = await fetch('/api/task' + path, {
         cache: 'no-store',

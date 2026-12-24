@@ -27,7 +27,7 @@ class LocalTests(Offline):
     def test_concurrent(self):
         with ThreadPoolExecutor(6) as workers:
             futures = [workers.submit(fun, val) for _ in range(6) for fun, val in [
-                (storage.save_grab_list, ['test']), (storage.save_cookie_jar, [{'name':'a','value':'b'}]),
+                (lambda items: storage.save_grab_list(items, expected_revision=0), ['test']), (storage.save_cookie_jar, [{'name':'a','value':'b'}]),
                 (storage.save_settings, {'a':1}), (storage.save_settings, {'b':2})]]
             for f in futures:
                 f.result()
@@ -35,15 +35,22 @@ class LocalTests(Offline):
         self.assertEqual(storage.get_cookies(), {'a':'b'})
         self.assertEqual(storage.get_settings(), {'a':1, 'b':2})
 
+    def test_only_one_writer_per_revision(self):
+        with ThreadPoolExecutor(6) as workers:
+            results = list(workers.map(
+                lambda n: storage.save_grab_list([n], expected_revision=0), range(6)))
+        self.assertEqual(results.count(1), 1)
+        self.assertEqual(storage.grab_list_snapshot(), ([results.index(1)], 1))
+
     def test_corruption(self):
         self.path.write_text('{')
         self.assertEqual(storage.get_grab_list(), [])
         self.assertEqual(next(self.path.parent.glob('*.corrupt')).read_text(), '{')
 
     def test_write_error(self):
-        storage.save_grab_list(['old'])
+        storage.save_grab_list(['old'], expected_revision=0)
         with self.assertRaises(TypeError):
-            storage.save_grab_list([object()])
+            storage.save_grab_list([object()], expected_revision=1)
         self.assertEqual(storage.get_grab_list(), ['old'])
         self.assertFalse(list(self.path.parent.glob('*.tmp')))
 
@@ -99,7 +106,7 @@ class Routes(Offline):
         app.register_blueprint(web.api)
         self.http = app.test_client()
         self.client = Mock(session_id='session')
-        p = patch.object(web, '_make_client', return_value=self.client)
+        p = patch.object(session_manager, 'get_client', return_value=self.client)
         p.start()
         self.addCleanup(p.stop)
 
@@ -131,7 +138,7 @@ class Routes(Offline):
         self.client.add_course.assert_called_once_with('new','',-1,hlct=1,xklxdm='02')
 
     def test_groups_saved_without_authorizations(self):
-        self.http.post('/api/grab_list', json={'items':[
+        self.http.post('/api/grab_list', json={'revision':0, 'items':[
             {'kcrwdm':'a', 'group':'  同组 ', 'session_id':'unused', 'autoReplace':True},
             {'kcrwdm':'b'}]})
         items = self.http.get('/api/grab_list').json['data']
@@ -148,7 +155,7 @@ class Routes(Offline):
         self.client.cancel_course.assert_called_once()
 
     def test_invalid_save_keeps_list(self):
-        self.http.post('/api/grab_list', json={'items':[{'kcrwdm':'old'}]})
+        self.http.post('/api/grab_list', json={'revision':0, 'items':[{'kcrwdm':'old'}]})
         for data in [{}, {'items':[None]}, {'items':None}]:
             self.assertEqual(self.http.post('/api/grab_list', json=data).status_code, 400)
         self.assertEqual(self.http.get('/api/grab_list').json['data'][0]['kcrwdm'], 'old')
@@ -165,3 +172,23 @@ class Routes(Offline):
             self.assertEqual(r.json['code'], -409)
         self.client.cancel_course.assert_not_called()
         self.client.add_course.assert_not_called()
+
+    def test_stale_list_cannot_overwrite_another_page(self):
+        url = '/api/grab_list'
+        other = self.http.application.test_client()
+        first = self.http.get(url).json
+        second = other.get(url).json
+        result = self.http.post(url, json=dict(revision=first['revision'], items=[dict(kcrwdm='A')]))
+        self.assertEqual(result.status_code, 200)
+        self.assertGreater(result.json['revision'], first['revision'])
+        for fields in [dict(revision=second['revision']), {}, dict(revision=True)]:
+            response = other.post(url, json=dict(items=[], **fields))
+            self.assertEqual(response.status_code, 409)
+        self.assertEqual(other.get(url).json['data'][0]['kcrwdm'], 'A')
+
+    def test_legacy_list_and_invalid_course(self):
+        storage.save(dict(grab_list=[dict(kcrwdm='A')]))
+        url = '/api/grab_list'
+        self.assertEqual(self.http.get(url).json['revision'], 0)
+        self.assertEqual(self.http.post(url, json=dict(revision=0, items=[{}])).status_code, 400)
+        self.assertEqual(storage.get_grab_list(), [dict(kcrwdm='A')])
