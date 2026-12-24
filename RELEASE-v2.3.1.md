@@ -1,9 +1,3 @@
-## 下载
-
-- [NENU抢课系统v2.3.1.exe](https://github.com/Asukayanamii/nenu-course-assistant/releases/download/v2.3.1/NENU.v2.3.1.exe)（Windows，点击直接下载）
-
-下载后放入独立文件夹，双击运行，在浏览器打开控制台显示的本机地址。无需安装 Python。关闭控制台即可退出。
-
 ## v2.3.1 · 任务排序和日志导出
 
 - 任务列表支持上下移动，顺序随列表保存。每轮从上往下执行。运行和暂停期间锁定顺序，批量添加完成后才允许启动。
