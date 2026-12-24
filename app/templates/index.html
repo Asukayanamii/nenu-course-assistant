@@ -31,6 +31,7 @@ textarea { padding: 8px 12px; border: 1px solid #d0d5dd; border-radius: 6px; fon
 textarea:focus { border-color: #1a3a6b; }
 
 .btn { padding: 8px 16px; border: none; border-radius: 6px; font-size: 13px; cursor: pointer; transition: all 0.2s; display: inline-flex; align-items: center; gap: 6px; font-weight: 500; white-space: nowrap; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
 .btn-primary { background: #1a3a6b; color: #fff; }
 .btn-primary:hover { background: #2d5aa0; }
 .btn-primary:disabled { background: #a0b4d0; cursor: not-allowed; }
@@ -349,11 +350,11 @@ table tr:hover td { background: #fafbfc; }
 <!-- Page 3: Grab -->
 <div id="page-grab" class="page">
     <div class="card">
-        <h3>选课任务 <span class="badge" id="grab-count">0 门</span></h3>
+        <h3>选课任务 <span class="badge" id="grab-count">0 门</span> <span class="badge">每轮从上往下执行</span></h3>
         <div style="overflow-x:auto;margin-bottom:12px">
             <table>
                 <thead><tr>
-                    <th>课程名称</th><th>教学班</th><th>教师</th><th>课程池</th><th>容量</th><th>替换配对（可选）</th><th>操作</th>
+                    <th>课程名称</th><th>教学班</th><th>教师</th><th>课程池</th><th>容量</th><th>替换配对（可选）</th><th>排序与移除</th>
                 </tr></thead>
                 <tbody id="grab-tbody"></tbody>
             </table>
@@ -388,7 +389,10 @@ table tr:hover td { background: #fafbfc; }
         <div class="progress-list" id="progress-list"></div>
     </div>
     <div class="card">
-        <h3>实时日志</h3>
+        <h3>实时日志 <span class="badge">最近 500 条</span>
+            <button id="export-log" class="btn btn-outline btn-sm" style="margin-left:auto" onclick="exportTaskLog()" disabled>导出日志</button>
+        </h3>
+        <p class="text-muted" style="margin-bottom:8px">仅下载到本机。日志含课程和教学班信息，请勿直接公开。</p>
         <div id="status-log">等待开始...</div>
     </div>
 </div>

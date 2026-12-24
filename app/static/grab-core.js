@@ -11,11 +11,19 @@ function addToGrab(kcrwdm, kcmc, jxbmc, teaxms, pkrs, jxbrs, xqjc, xklxdm, kcptd
         kcrwdm, kcmc, jxbmc, teaxms,
         pkrs: parseInt(pkrs), jxbrs: parseInt(jxbrs),
         xqjc, xklxdm: xklxdm || '',
-        autoReplace: false, kcptdm: kcptdm || ''
+        kcptdm: kcptdm || ''
     });
     renderGrabList();
     apiSaveGrabList(grabCourses);
     showTmpMsg('已加入任务列表: ' + kcmc);
+}
+
+function moveGrab(index, offset) {
+    const dest = index + offset;
+    if (grabRunning || grabPausedByAuth || !grabCourses[index] || !grabCourses[dest]) return;
+    [grabCourses[index], grabCourses[dest]] = [grabCourses[dest], grabCourses[index]];
+    renderGrabList();
+    return apiSaveGrabList(grabCourses);
 }
 
 function removeGrab(kcrwdm) {
@@ -60,7 +68,21 @@ async function chooseReplacement(i, button) {
     }
 }
 
+let addingBatch = false;
+
 async function addCheckedToGrab() {
+    if (addingBatch || grabRunning || grabPausedByAuth) return showTmpMsg('请等待当前任务结束');
+    addingBatch = true;
+    document.getElementById('btn-grab-start').disabled = true;
+    try {
+        await collectChecked();
+    } finally {
+        addingBatch = false;
+        document.getElementById('btn-grab-start').disabled = false;
+    }
+}
+
+async function collectChecked() {
     if (grabRunning || grabPausedByAuth) return showTmpMsg('请先停止任务再修改列表');
     const classCbs = document.querySelectorAll('.chk-class:checked');
     const courseCbs = document.querySelectorAll('.chk-course:checked');
@@ -83,7 +105,6 @@ async function addCheckedToGrab() {
             jxbrs: parseInt(cb.dataset.jxbrs) || 0,
             xqjc: cb.dataset.xqjc || '',
             xklxdm: cb.dataset.xklxdm || '',
-            autoReplace: false,
         });
         count++;
     });
@@ -109,7 +130,6 @@ async function addCheckedToGrab() {
                     xqjc: (row.xqjc || '').substring(0, 30),
                     xklxdm: row._xklxdm || xklxdm || '',
                     kcptdm: kcptdm || '',
-                    autoReplace: false,
                 });
                 count++;
             });
@@ -151,7 +171,12 @@ function renderGrabList() {
             + (hasSlot ? '<span class="badge-status badge-success">有名额</span>' : '<span class="badge-status badge-danger">已满</span>') + '</td>'
             + '<td><button class="btn btn-sm btn-outline" onclick="chooseReplacement(' + i + ', this)">'
             + (original ? '取消配对 · ' + esc(courseLabel(original)) : '指定原课') + '</button></td>'
-            + '<td><button class="btn btn-sm btn-danger" onclick="removeGrab(grabCourses[' + i + '].kcrwdm)">移除</button></td>'
+            + '<td style="white-space:nowrap">'
+            + '<button class="btn btn-sm btn-outline" aria-label="上移" onclick="moveGrab(' + i + ',-1)"'
+            + (i === 0 ? ' disabled data-edge' : '') + '>↑</button> '
+            + '<button class="btn btn-sm btn-outline" aria-label="下移" onclick="moveGrab(' + i + ',1)"'
+            + (i === grabCourses.length - 1 ? ' disabled data-edge' : '') + '>↓</button> '
+            + '<button class="btn btn-sm btn-danger" onclick="removeGrab(grabCourses[' + i + '].kcrwdm)">移除</button></td>'
             + '</tr>';
     });
     tb.innerHTML = h;
@@ -219,11 +244,11 @@ function controls(message) {
     document.getElementById('btn-grab-stop').disabled = !busy;
     document.getElementById('grab-state').textContent = message;
     document.querySelectorAll('#grab-tbody button, #grab-tbody select, #page-grab input')
-        .forEach(el => el.disabled = busy);
+        .forEach(el => el.disabled = busy || el.hasAttribute('data-edge'));
 }
 
 function startGrab() {
-    if (grabRunning || grabPausedByAuth) return;
+    if (grabRunning || grabPausedByAuth || addingBatch) return;
     if (!grabCourses.length) return alert('请先加入课程');
     skipConflicts = document.getElementById('f-skip-conflict').checked;
     authorized = skipConflicts ? new Map() : new Map(replacements);
@@ -398,13 +423,15 @@ async function attemptReplace(c, message, signal) {
 
     // 写请求一旦发出就等待结果。停止只中止读请求和后续步骤。
     const id = original.session_id;
+    addLog('info', '尝试退选 ' + courseLabel(current));
     const cancel = requireResult(await apiCancelCourse(current.kcrwdm, current.kcmc,
                                                        current._xklxdm, current.jxbdm, id));
     if (cancel.code === -401) return 'auth';
-    if (cancel.code < 0) return '退课失败，未改选';
+    if (cancel.code < 0) return '退课失败，未改选 · ' + (cancel.message || cancel.code);
     addLog('warn', '已退选 ' + courseLabel(current));
     try {
         if (signal.aborted) return 'stop';
+        addLog('info', '尝试改选 ' + courseLabel(c));
         const result = requireResult(await apiAddCourse(c.kcrwdm, c.kcmc, c.xklxdm, false, id));
         if (result.code >= 0) return 'success';
         if (result.code === -401) throw new Error('登录失效，请立即核对已选课程');
