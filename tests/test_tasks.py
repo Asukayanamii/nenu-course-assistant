@@ -118,6 +118,48 @@ class Tasks(unittest.TestCase):
             self.assertEqual(self.run_now()['state'], 'failed')
             self.assertEqual(self.client.add_course.call_count, 2)
 
+    def test_diagnostics_distinguish_code_from_time_conflict(self):
+        self.client.add_course.side_effect = [dict(code=-2,message='需要本人确认'), CONFLICT, OK]
+        status = self.run_now(pairs={})
+        logs = [row['text'] for row in status['logs'] if 'code=-2' in row['text']]
+        self.assertEqual(len(logs), 2)
+        self.assertIn('需要本人确认', logs[0])
+        self.assertNotIn('时间冲突', logs[0])
+        self.assertIn('冲突课程《原课》', logs[1])
+        self.assertIn(CONFLICT['message'], logs[1])
+        self.assertEqual(status['round'], 3)
+        self.client.cancel_course.assert_not_called()
+
+    def test_missing_message_does_not_invent_conflict(self):
+        self.client.add_course.return_value = dict(code=-2)
+        status = self.run_now(skip=True)
+        self.assertTrue(any('code=-2 · 服务端未提供提示' in r['text'] for r in status['logs']))
+        self.assertNotIn('冲突', status['progress']['new'])
+        self.client.add_course.assert_called_once()
+
+    def test_credential_does_not_enter_task_snapshot(self):
+        self.client.add_course.side_effect = [
+            dict(code=-2, message='与 您的《原课》上课时间有冲突 Cookie: my-secret'),
+            dict(code=-1, msg='请检查 https://example.invalid/?ticket=my-secret'),
+            dict(code=-1, message='第一行\r\n第二行', data={'token':'my-secret'}), OK]
+        status = self.run_now(pairs={})
+        self.assertNotIn('my-secret', str(status))
+        self.assertTrue(any('第一行 第二行' in r['text'] for r in status['logs']))
+
+    def test_diagnostics_cover_cancel_and_recovery(self):
+        self.replacement()
+        self.client.cancel_course.return_value = dict(code=-17,message='未到退选时间')
+        logs = self.run_now()['logs']
+        self.assertTrue(any('退课 ·' in r['text'] and 'code=-17' in r['text']
+                            and '未到退选时间' in r['text'] for r in logs))
+        self.replacement()
+        self.client.cancel_course.return_value = OK
+        self.client.add_course.side_effect = [CONFLICT, dict(code=-3,msg='已满'), dict(code=-8,message='无余量')]
+        logs = self.run_now()['logs']
+        self.assertTrue(any('改选 ·' in r['text'] and 'code=-3' in r['text']
+                            and '已满' in r['text'] for r in logs))
+        self.assertTrue(any('补选 ·' in r['text'] and 'code=-8' in r['text'] for r in logs))
+
     def test_group_eliminates_pending_retries(self):
         self.items = [dict(NEW, kcrwdm=k, group='gg' if k!='d' else '') for k in 'abcd']
         self.client.add_course.side_effect = [dict(code=-1, message='已满'), OK, OK]
@@ -131,6 +173,13 @@ class Tasks(unittest.TestCase):
         self.client.query_yxkc.return_value = dict(rows=[NEW])
         self.run_now()
         self.client.add_course.assert_not_called()
+
+    def test_nonnegative_query_code_is_not_logged_as_failure(self):
+        self.items = [dict(NEW, group='g')]
+        self.client.query_yxkc.return_value = dict(code=1, rows=[])
+        status = self.run_now()
+        self.assertEqual(status['success'], 1)
+        self.assertFalse(any('查询失败' in row['text'] for row in status['logs']))
 
     def test_incomplete_preflight(self):
         self.items = [dict(NEW, group='g')]

@@ -6,6 +6,7 @@ import threading
 import uuid
 from urllib.parse import urljoin, quote
 
+from .diagnostics import ClientFailure
 from .storage import (
     COOKIE_DOMAIN,
     SHARED_COOKIE_DOMAIN,
@@ -109,7 +110,7 @@ class CourseClient:
         try:
             return resp.json()
         except Exception:
-            return {'code': -502, 'message': '解析响应失败，请核对官方系统'}
+            return None
 
     @staticmethod
     def _looks_like_login_page(resp):
@@ -126,22 +127,26 @@ class CourseClient:
         for attempt in range(2):
             try:
                 resp = self.session.request(method, url, timeout=15, **kwargs)
-            except requests.RequestException:
-                return {'code': -503, 'message': '网络异常，操作结果未知，请核对官方系统'}
+            except requests.RequestException as exc:
+                cause = '请求超时' if isinstance(exc, requests.Timeout) else '网络异常'
+                return ClientFailure(-503, '网络异常，操作结果未知，请核对官方系统', cause=cause)
             self._last_activity = time.time()
             data = self._parse_json(resp)
             if resp.status_code == 429 or (isinstance(data, dict) and data.get('code') == -429):
-                return {'code': -429, 'message': '服务限流，请停止操作'}
+                return ClientFailure(-429, '服务限流，请停止操作', resp.status_code, data)
+            login_page = self._looks_like_login_page(resp)
             invalid = (resp.status_code in (401, 403)
                        or (isinstance(data, dict) and data.get('code') == -401)
-                       or self._looks_like_login_page(resp))
+                       or login_page)
             if invalid:
                 if attempt == 0 and auto_renew and not self._renewing and self.renew_session():
                     continue
-                return {'code': -401, 'message': '登录失效或未获授权，请检查会话'}
+                return ClientFailure(-401, '登录失效或未获授权，请检查会话',
+                                     resp.status_code, data, '返回登录页' if login_page else None)
             if resp.status_code >= 400 or not (isinstance(data, dict) or
                                                (isinstance(data, list) and '/combo/' in url)):
-                return {'code': -502, 'message': '上游响应异常，请核对官方系统'}
+                return ClientFailure(-502, '上游响应异常，请核对官方系统',
+                                     resp.status_code, data, '无有效 JSON' if data is None else None)
             return data
 
     def _api_post(self, path, data=None, referer=None, xklxdm=None, auto_renew=True):

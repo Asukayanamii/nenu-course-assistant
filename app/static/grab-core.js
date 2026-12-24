@@ -349,7 +349,7 @@ function taskTitle(task) {
     if (task.state === 'waiting') return '等待启动 · ' + new Date(task.startAt).toLocaleString();
     if (task.state === 'running') return '后台执行中 · 第 ' + Math.max(1,task.round) + ' 轮';
     if (task.state === 'done') return '任务结束 · 成功 ' + task.success + ' 门';
-    return ({idle:'就绪', paused:'登录失效，等待原会话恢复', stopping:'正在停止',
+    return ({idle:'就绪', paused:'认证未通过，等待原会话恢复', stopping:'正在停止',
              stopped:'任务已停止', failed:'任务中断，请核对日志'})[task.state];
 }
 
@@ -399,7 +399,7 @@ function applyTask(task) {
     } else if (task.id === previous?.id && task.success > previous.success) {
         notifyTask('成功选入课程，请核对结果');
     } else if (task.state === 'paused' && previous?.state !== 'paused') {
-        notifyTask('登录失效，任务已暂停');
+        notifyTask('认证未通过，任务已暂停');
     }
 }
 

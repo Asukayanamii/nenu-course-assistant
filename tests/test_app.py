@@ -9,6 +9,7 @@ from flask import Flask
 
 from app import storage, web, session_manager
 from app.client import CourseClient
+from app.diagnostics import describe
 
 
 class Offline(unittest.TestCase):
@@ -56,6 +57,32 @@ class LocalTests(Offline):
         self.assertEqual(c.session.request.call_count, 2)
         self.assertEqual(c.add_course('test')['code'], -401)
         self.assertEqual(c.session.request.call_count, 3)
+
+    def test_technical_diagnostics_keep_http_and_business_codes_separate(self):
+        c = CourseClient()
+        for status, data, expected in [
+            (403, {'code':-18, 'message':'访问未经授权'}, ['HTTP 403','code=-18','访问未经授权','本地错误码 -401']),
+            (429, {'message':'请求过多'}, ['HTTP 429','请求过多','本地错误码 -429']),
+            (200, {'code':-401,'message':'会话已到期'}, ['HTTP 200','code=-401','会话已到期']),
+        ]:
+            resp = Mock(status_code=status, headers={})
+            resp.json.return_value = data
+            c.session.request = Mock(return_value=resp)
+            result = c.add_course('test')
+            for fragment in expected:
+                self.assertIn(fragment, describe(result))
+            self.assertEqual(set(result), {'code','message'})
+
+    def test_html_and_timeout_no_raw_response_in_diagnostics(self):
+        c = CourseClient()
+        resp = Mock(status_code=200, headers={'Content-Type':'text/html'},
+                    url='https://authserver/?ticket=secret', text='secret')
+        resp.json.side_effect = ValueError()
+        c.session.request = Mock(side_effect=[resp, requests.Timeout('secret')])
+        html, timeout = describe(c.add_course('test')), describe(c.add_course('test'))
+        self.assertIn('返回登录页', html)
+        self.assertIn('请求超时', timeout)
+        self.assertNotIn('secret', html + timeout)
 
     def test_rate_and_timeout(self):
         c = CourseClient()

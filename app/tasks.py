@@ -11,6 +11,7 @@ from functools import wraps
 
 from . import session_manager, storage
 from .pagination import pages, POOLS
+from .diagnostics import describe
 
 ACTIVE = {'waiting', 'running', 'paused', 'stopping'}
 RATE_LIMIT = re.compile(r'限流|过于?频繁|请求过多|访问频率过高|too many requests', re.I)
@@ -154,7 +155,14 @@ class Task:
         self.checkpoint()
 
     def query(self, pools, fn):
-        result = pages(self.client, pools, fn, 50, 'kcrwdm', self.checkpoint)
+        def fetch(**params):
+            response = fn(**params)
+            code = response.get('code', 0) if isinstance(response, dict) else None
+            if not isinstance(code, int) or code < 0:
+                self.log('查询失败 · ' + describe(response), 'warn')
+            return response
+
+        result = pages(self.client, pools, fetch, 50, 'kcrwdm', self.checkpoint)
         self.checkpoint()
         if checked(result) != 0 or result.get('partial'):
             raise Halt('查询不完整，任务停止，请检查登录和已选课程')
@@ -163,16 +171,27 @@ class Task:
     def selected(self):
         return self.query(POOLS, self.client.query_yxkc)
 
-    def add(self, c):
+    def write_result(self, result, c, action):
+        try:
+            code = checked(result)
+        except Halt:
+            self.log(f'{action} · {label(c)} · {describe(result)}', 'fail')
+            raise
+        if code < 0 and (action != '选课' or code == -401):
+            self.log(f'{action} · {label(c)} · {describe(result)}', 'warn')
+        return code
+
+    def add(self, c, action='选课'):
         self.checkpoint()
         result = self.client.add_course(c['kcrwdm'], c['kcmc'],
                                         xklxdm=c.get('_xklxdm') or c.get('xklxdm') or None)
-        return checked(result), str(result.get('message') or '')
+        code = self.write_result(result, c, action)
+        return code, result
 
     def replace(self, c, message):
         old = self.pairs.get(c['kcrwdm'])
         if not old or CONFLICT.findall(message) != [old.get('kcmc')] or not c.get('kcptdm'):
-            return Retry('冲突与授权不符，未退课')
+            return Retry('未能匹配授权原课，未退课')
         selected = self.selected()
         if any(r.get('kcrwdm') == c['kcrwdm'] for r in selected):
             return '已选上'
@@ -193,12 +212,12 @@ class Task:
         self.checkpoint()
         result = self.client.cancel_course(current['kcrwdm'], current.get('jxbdm', ''),
                                            current['kcmc'], xklxdm=current['_xklxdm'])
-        if checked(result) < 0:
+        if self.write_result(result, current, '退课') < 0:
             return '退课失败，未改选'
         self.mark(c, '原课已退，请核对结果')
         self.log('已退选 ' + label(current) + '，尝试改选 ' + label(c), 'warn')
         try:
-            code, _ = self.add(c)
+            code, _ = self.add(c, '改选')
             if code >= 0:
                 return '已选上'
             if code == -401:
@@ -210,7 +229,7 @@ class Task:
                 return '已选上'
             if current['kcrwdm'] in ids:
                 return '原课仍在'
-            if self.add(current)[0] < 0:
+            if self.add(current, '补选')[0] < 0:
                 raise Halt('补选失败')
             self.log('已补回原教学班 ' + label(current), 'ok')
             return '改选失败，已补回原课'
@@ -220,7 +239,7 @@ class Task:
 
     def enroll(self, c):
         while True:
-            code, msg = self.add(c)
+            code, result = self.add(c)
             if code >= 0:
                 return '已选上'
             self.checkpoint()
@@ -233,7 +252,7 @@ class Task:
             with self.lock:
                 self.checkpoint()
                 self.state = 'paused'
-                self.log('登录失效，等待当前会话恢复', 'warn')
+                self.log('认证未通过，等待当前会话恢复', 'warn')
             if not session_manager.renew():
                 while True:
                     self.wait(2)
@@ -244,13 +263,18 @@ class Task:
                 self.checkpoint()
                 self.state = 'running'
                 self.log('原会话恢复，继续未完成任务')
-        if code == -2 or '上课时间有冲突' in msg:
+        msg = str(result.get('message') or '')
+        detail = describe(result)
+        time_conflict = '上课时间有冲突' in msg
+        if code == -2 or time_conflict:
             if self.skip:
-                return '已跳过冲突'
+                self.log(f'选课 · {label(c)} · {detail}', 'warn')
+                return '已跳过冲突' if time_conflict else '按跳过设置处理（-2）'
             if c['kcrwdm'] in self.pairs:
+                self.log(f'选课 · {label(c)} · {detail}', 'warn')
                 return self.replace(c, msg)
-            return Retry('时间冲突，未指定原课，不退课')
-        return Retry(msg[:160] or f'选课返回 {code}')
+            return Retry(detail + ' · 未指定原课，不退课' if time_conflict else detail)
+        return Retry(detail)
 
     def execute(self):
         self.checkpoint()
