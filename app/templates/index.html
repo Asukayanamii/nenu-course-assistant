@@ -73,6 +73,10 @@ table tr:hover td { background: #fafbfc; }
 
 #status-log { height: 300px; overflow-y: auto; background: #1a1a2e; color: #e0e0e0; padding: 12px; border-radius: 6px; font-family: 'Consolas','Courier New',monospace; font-size: 12px; line-height: 1.6; }
 #status-log .t { color: #888; }
+#status-log summary { list-style: none; cursor: pointer; }
+#status-log summary::-webkit-details-marker { display: none; }
+#status-log summary:hover, #status-log summary:focus-visible { background: #292a45; }
+#status-log .log-detail { margin: 3px 0 6px 2ch; padding-left: 1ch; color: #c4c9dc; border-left: 2px solid #606683; overflow-wrap: anywhere; }
 #status-log .ok { color: #4ade80; }
 #status-log .fail { color: #f87171; }
 #status-log .info { color: #60a5fa; }
@@ -411,10 +415,10 @@ table tr:hover td { background: #fafbfc; }
         <div class="progress-list" id="progress-list"></div>
     </div>
     <div class="card">
-        <h3>后台日志 <span class="badge">最近 500 条</span>
+        <h3>实时日志 <span class="badge">最近 500 条</span>
             <button id="export-log" class="btn btn-outline btn-sm" style="margin-left:auto" onclick="exportTaskLog()" disabled>导出日志</button>
         </h3>
-        <p class="text-muted" style="margin-bottom:8px">仅下载到本机。日志含课程和教学班信息，请勿直接公开。</p>
+        <p class="text-muted" style="margin-bottom:8px">点击尝试记录可查看教学班与返回码。导出的日志包含详情，请勿直接公开。</p>
         <div id="status-log">等待开始...</div>
     </div>
 </div>

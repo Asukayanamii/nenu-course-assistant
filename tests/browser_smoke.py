@@ -139,6 +139,16 @@ def interact(url, writes, dialogs, errors, entered, release):
         page.locator('#progress-list').get_by_text('改选失败，已补回原课').wait_for()
         assert writes == ['add:new','cancel:old','add:new','add:old'], writes
         assert len(dialogs) == 1, dialogs
+        log = page.locator('#status-log')
+        assert '抢课启动，目标 1 门' in log.inner_text()
+        assert 'code=-2' not in log.inner_text()
+        heading = log.locator('summary', has_text=f"第 1 次尝试 [{target['kcmc']}] (冲突中)")
+        assert '与 您的《原课》上课时间有冲突' in heading.inner_text()
+        assert heading.locator('.info').count() == 1
+        heading.click()
+        assert 'code=-2 · 冲突课程《原课》' in log.inner_text()
+        heading.click()
+        assert 'code=-2' not in log.inner_text()
         with page.expect_download() as exported:
             page.click('#export-log')
         text = exported.value.path().read_text(encoding='utf-8-sig')

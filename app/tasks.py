@@ -11,7 +11,7 @@ from functools import wraps
 
 from . import session_manager, storage
 from .pagination import pages, POOLS
-from .diagnostics import describe
+from .diagnostics import brief, describe
 
 ACTIVE = {'waiting', 'running', 'paused', 'stopping'}
 RATE_LIMIT = re.compile(r'限流|过于?频繁|请求过多|访问频率过高|too many requests', re.I)
@@ -21,6 +21,14 @@ CONFLICT = re.compile(r'与\s*您的《([^》]+)》上课时间有冲突')
 @dataclass(frozen=True)
 class Retry:
     reason: str
+    summary: str = ''
+
+
+@dataclass(frozen=True)
+class Skipped:
+    status: str
+    detail: str
+    summary: str
 
 
 class Busy(Exception):
@@ -126,11 +134,11 @@ class Task:
                         logs=list(self.logs), success=self.success, round=self.round,
                         skip=self.skip, delay=round(self.delay*1000), cycle=round(self.cycle*1000))
 
-    def log(self, text, level='info'):
+    def log(self, text, level='info', summary=None):
         with self.lock:
             self.revision += 1
             self.logs.append(dict(n=self.revision, time=time.strftime('%H:%M:%S'),
-                                  text=text, level=level))
+                                  text=text, level=level, summary=summary))
 
     def mark(self, c, message):
         with self.lock:
@@ -142,7 +150,7 @@ class Task:
             if self.state in ACTIVE and not self.cancel.is_set():
                 self.cancel.set()
                 self.state = 'stopping'
-                self.log('正在停止。已提交的请求无法撤回，请核对结果', 'warn')
+                self.log('正在停止。已提交的请求无法撤回，请核对结果', summary='正在停止...')
 
     def checkpoint(self):
         if self.cancel.is_set():
@@ -159,7 +167,7 @@ class Task:
             response = fn(**params)
             code = response.get('code', 0) if isinstance(response, dict) else None
             if not isinstance(code, int) or code < 0:
-                self.log('查询失败 · ' + describe(response), 'warn')
+                self.log('查询失败 · ' + describe(response), 'warn', '查询失败，点击查看详情')
             return response
 
         result = pages(self.client, pools, fetch, 50, 'kcrwdm', self.checkpoint)
@@ -175,10 +183,12 @@ class Task:
         try:
             code = checked(result)
         except Halt:
-            self.log(f'{action} · {label(c)} · {describe(result)}', 'fail')
+            self.log(f'{action} · {label(c)} · {describe(result)}', 'fail',
+                     f"{action}异常 [{c['kcmc']}]，请核对结果")
             raise
         if code < 0 and (action != '选课' or code == -401):
-            self.log(f'{action} · {label(c)} · {describe(result)}', 'warn')
+            self.log(f'{action} · {label(c)} · {describe(result)}', 'warn',
+                     f"{action}失败 [{c['kcmc']}]: {brief(result)}")
         return code
 
     def add(self, c, action='选课'):
@@ -208,14 +218,15 @@ class Task:
         count, capacity = (str(targets[0].get(k)) for k in ('jxbrs', 'pkrs'))
         if not count.isdecimal() or not capacity.isdecimal() or int(count) >= int(capacity):
             return Retry('目标课暂无余量')
-        self.log('尝试退选 ' + label(current), 'warn')
+        self.log('尝试退选 ' + label(current), 'warn', f"尝试退选 [{current['kcmc']}]")
         self.checkpoint()
         result = self.client.cancel_course(current['kcrwdm'], current.get('jxbdm', ''),
                                            current['kcmc'], xklxdm=current['_xklxdm'])
         if self.write_result(result, current, '退课') < 0:
             return '退课失败，未改选'
         self.mark(c, '原课已退，请核对结果')
-        self.log('已退选 ' + label(current) + '，尝试改选 ' + label(c), 'warn')
+        self.log('已退选 ' + label(current) + '，尝试改选 ' + label(c), 'warn',
+                 f"已退选 [{current['kcmc']}]，尝试改选 [{c['kcmc']}]")
         try:
             code, _ = self.add(c, '改选')
             if code >= 0:
@@ -231,10 +242,11 @@ class Task:
                 return '原课仍在'
             if self.add(current, '补选')[0] < 0:
                 raise Halt('补选失败')
-            self.log('已补回原教学班 ' + label(current), 'ok')
+            self.log('已补回原教学班 ' + label(current), 'ok', f"已补回原课 [{current['kcmc']}]")
             return '改选失败，已补回原课'
         except Exception:
-            self.log('退课后未确认恢复，请立即核对 ' + label(current), 'fail')
+            self.log('退课后未确认恢复，请立即核对 ' + label(current), 'fail',
+                     f"退课后未确认恢复，请立即核对 [{current['kcmc']}]")
             raise
 
     def enroll(self, c):
@@ -266,15 +278,20 @@ class Task:
         msg = str(result.get('message') or '')
         detail = describe(result)
         time_conflict = '上课时间有冲突' in msg
+        attempt = f"第 {self.round} 次尝试 [{c['kcmc']}]"
+        if time_conflict:
+            attempt += ' (冲突中)'
+        summary = f'{attempt}: {brief(result)}'
         if code == -2 or time_conflict:
             if self.skip:
-                self.log(f'选课 · {label(c)} · {detail}', 'warn')
-                return '已跳过冲突' if time_conflict else '按跳过设置处理（-2）'
+                status = '已跳过冲突' if time_conflict else '按跳过设置处理（-2）'
+                return Skipped(status, detail, f"跳过 [{c['kcmc']}]: {brief(result)}")
             if c['kcrwdm'] in self.pairs:
-                self.log(f'选课 · {label(c)} · {detail}', 'warn')
+                self.log(f'选课 · {label(c)} · {detail}', 'info', summary)
                 return self.replace(c, msg)
-            return Retry(detail + ' · 未指定原课，不退课' if time_conflict else detail)
-        return Retry(detail)
+            if time_conflict:
+                detail += ' · 未指定原课，不退课'
+        return Retry(detail, summary)
 
     def execute(self):
         self.checkpoint()
@@ -296,7 +313,8 @@ class Task:
             self.state = 'running'
             policy = '跳过冲突' if self.skip else '冲突重试，仅替换已授权配对'
             self.log(f'后台任务启动，共 {len(queue)} 个教学班 · 选课间隔 {round(self.delay*1000)} ms'
-                     f' · 轮次间隔 {round(self.cycle*1000)} ms · {policy}')
+                     f' · 轮次间隔 {round(self.cycle*1000)} ms · {policy}',
+                     summary=f'抢课启动，目标 {len(queue)} 门')
         number = 0
         while queue:
             number += 1
@@ -317,17 +335,22 @@ class Task:
                 if isinstance(result, Retry):
                     retry.append(c)
                     self.mark(c, '等待下一轮')
-                    self.log(f'{label(c)} · {result.reason}，等待下一轮', 'warn')
+                    summary = result.summary or f"第 {number} 次尝试 [{c['kcmc']}]: {result.reason}"
+                    self.log(f'{label(c)} · {result.reason}，等待下一轮', 'info', summary)
+                    continue
+                if isinstance(result, Skipped):
+                    self.mark(c, result.status)
+                    self.log(f'{label(c)} · {result.detail} · {result.status}', 'fail', result.summary)
                     continue
                 self.mark(c, result)
                 if result == '已选上':
                     with self.lock:
                         self.success += 1
-                        self.log('选课成功 · ' + label(c), 'ok')
+                        self.log('选课成功 · ' + label(c), 'ok', '选课成功: ' + c['kcmc'])
                     if c.get('group'):
                         groups.add(c['group'])
                 else:
-                    self.log(label(c) + ' · ' + result, 'warn')
+                    self.log(label(c) + ' · ' + result, 'warn', f"[{c['kcmc']}] {result}")
             queue = []
             for c in retry:
                 if c.get('group') in groups:
@@ -360,7 +383,16 @@ class Task:
                 for key, text in self.progress.items():
                     if text.startswith('第 ') or text in ('待处理', '等待下一轮'):
                         self.progress[key] = '未完成，请核对'
-                self.log(f'{reason}，成功 {self.success} 门', 'info' if state == 'done' else 'warn')
+                if state == 'stopped':
+                    self.log(f'已停止，成功 {self.success}/{len(self.courses)}门')
+                elif state == 'done':
+                    skipped = sum(v == '已跳过冲突' for v in self.progress.values())
+                    text = f'全部完成！成功 {self.success}门'
+                    if skipped:
+                        text += f'，因时间冲突跳过 {skipped}门'
+                    self.log(text, 'ok')
+                else:
+                    self.log(f'{reason}，成功 {self.success} 门', 'fail')
 
 
 class TaskManager:

@@ -8,6 +8,22 @@ SENSITIVE = re.compile(
 COURSE = re.compile(r'《([^《》]{1,100})》\s*(?:上课)?时间(?:有|发生)?冲突')
 
 
+def _message(data):
+    message = next((data[k] for k in ('message', 'msg')
+                    if isinstance(data.get(k), str) and data[k].strip()), '')
+    text = ' '.join(message.split())
+    return text
+
+
+def brief(data):
+    text = _message(data)
+    if SENSITIVE.search(text):
+        return '提示含敏感信息，已隐藏'
+    if not text:
+        return '服务端未提供提示'
+    return text if len(text) <= 80 else text[:79] + '…'
+
+
 def describe(data):
     """只读取标量业务码和提示。冲突名称仅从明确的冲突语句中提取。"""
     if isinstance(data, ClientFailure):
@@ -17,9 +33,7 @@ def describe(data):
     code = data.get('code')
     parts = [f'code={code}' if type(code) is int or (
         isinstance(code, str) and re.fullmatch(r'-?[0-9]{1,12}', code)) else '未返回有效业务码']
-    message = next((data[k] for k in ('message', 'msg')
-                    if isinstance(data.get(k), str) and data[k].strip()), '')
-    text = ' '.join(message.split())
+    text = _message(data)
     if SENSITIVE.search(text):
         parts.append('提示含敏感信息，已隐藏')
     elif text:
