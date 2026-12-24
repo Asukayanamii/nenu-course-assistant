@@ -26,6 +26,7 @@ def smoke():
     client.check_login.return_value = False
     client.query_yxkc.side_effect = lambda **kw: dict(rows=[original] if (
         kw['xklxdm'] == '02' and 'cancel:old' not in writes) else [])
+    client.query_hzkc.return_value = dict(rows=[dict(kcbh='001', kcptdm='p', kcmc="Teacher's 课程")])
     client.query_kxkc.return_value = dict(rows=[target])
 
     def add(key, *args, **kw):
@@ -78,13 +79,12 @@ def interact(url, writes, dialogs, errors, entered, release):
                 constructor(title, options) { messages.push(options.body); }
             };
         }''')
-        page.evaluate('''async () => {
-            document.body.insertAdjacentHTML('beforeend',
-                '<div id="detail-inner-99"></div><span id="stat-99"></span>');
-            await loadDetail(99, 'p', '目标课', '08');
-        }''')
+        page.click('#nav-search')
+        page.evaluate('doSearch()')
+        page.get_by_text("Teacher's 课程", exact=True).click()
         with page.expect_response('**/api/grab_list'):
             page.click('[data-add-index="0"]')
+        page.click('#nav-grab')
         page.locator('#grab-tbody tr').last.locator('.conflict-preview', has_text='原课 · old').wait_for()
         assert storage.get_grab_list()[-1]['xqjc'] == target['xqjc']
         assert not writes
@@ -136,8 +136,27 @@ def interact(url, writes, dialogs, errors, entered, release):
         page.click('#grab-tbody .slider')
         page.locator('.conflict-preview', has_text='原课 · old').wait_for()
         assert not writes
+        page.click('#btn-grab-start')
+        dialog = page.get_by_role('dialog')
+        dialog.wait_for()
+        assert dialog.locator('code').all_text_contents() == ['old', 'new']
+        assert '原课' in dialog.inner_text() and '目标课' in dialog.inner_text()
+        assert page.locator('#review .btn-outline').evaluate('e => e === document.activeElement')
+        page.set_viewport_size({'width': 375, 'height': 620})
+        assert dialog.evaluate('e => e.scrollWidth <= e.clientWidth')
+        page.keyboard.press('Escape')
+        dialog.wait_for(state='hidden')
+        assert not writes and page.is_checked('#grab-tbody input[type=checkbox]')
+        page.set_viewport_size({'width': 1280, 'height': 800})
+        page.click('#nav-selected')
+        page.click('#selected-tbody button')
+        assert dialog.locator('code').all_text_contents() == ['old']
+        page.click('#review .btn-outline')
+        assert not writes
+        page.click('#nav-grab')
+        page.click('#btn-grab-start')
         with page.expect_response('**/api/task/start'):
-            page.click('#btn-grab-start')
+            page.click('#review-accept')
         assert entered.wait(5), errors
         page.close()
         release.set()
@@ -150,7 +169,7 @@ def interact(url, writes, dialogs, errors, entered, release):
         page.click('#nav-grab')
         page.locator('#progress-list').get_by_text('改选失败，已补回原课').wait_for()
         assert writes == ['add:new','cancel:old','add:new','add:old'], writes
-        assert len(dialogs) == 1 and '原课 · old' in dialogs[0] and '目标课 · new' in dialogs[0], dialogs
+        assert not dialogs, dialogs
         log = page.locator('#status-log')
         assert '抢课启动，目标 1 门' in log.inner_text()
         assert 'code=-2' not in log.inner_text()

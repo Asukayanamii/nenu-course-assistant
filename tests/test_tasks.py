@@ -330,6 +330,36 @@ class Tasks(unittest.TestCase):
             self.run_now(pairs={})
         self.assertEqual([c.args[0] for c in self.client.add_course.call_args_list], ['a','b','b','c'])
 
+    def test_recovery_counter_resets_after_normal_response(self):
+        self.client.add_course.side_effect = [dict(code=-401), dict(code=-1)] * 3 + [OK]
+        with patch.object(tasks.session_manager, 'renew', return_value=True) as renew:
+            self.assertEqual(self.run_now(pairs={})['success'], 1)
+            self.assertEqual(renew.call_count, 3)
+
+    def test_consecutive_auth_failures_still_stop(self):
+        self.client.add_course.return_value = dict(code=-401)
+        with patch.object(tasks.session_manager, 'renew', return_value=True):
+            self.assertEqual(self.run_now(pairs={})['state'], 'failed')
+        self.assertEqual(self.client.add_course.call_count, 3)
+
+    def test_stale_start_after_restart(self):
+        with self.assertRaises(tasks.Busy):
+            self.manager.start(dict(items=tasks.clean_items(self.items), previous='expired'), self.client)
+        self.client.add_course.assert_not_called()
+
+    def test_partial_after_drop_never_assumes_both_absent(self):
+        self.replacement()
+        self.client.query_yxkc.side_effect = [dict(rows=[OLD])] + [dict(rows=[])] * 3 + [
+            dict(rows=[], total=1)]
+        self.assertEqual(self.run_now()['state'], 'failed')
+        self.assertEqual(self.client.add_course.call_count, 2)
+
+    def test_alternate_message_key(self):
+        self.client.add_course.return_value = dict(code=-1, msg=CONFLICT['message'])
+        self.assertEqual(self.run_now(skip=True)['progress']['new'], '已跳过冲突')
+        self.client.add_course.return_value = dict(code=-1, msg='请求过于频繁')
+        self.assertEqual(self.run_now()['state'], 'failed')
+
     def test_changed_session(self):
         t = self.task()
         tasks.session_manager.get_client.return_value = Mock()

@@ -131,7 +131,7 @@ function apiSaveGrabList(items) {
 async function taskRequest(path, body) {
     const r = await fetch('/api/task' + path, {
         cache: 'no-store',
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(path === '/preview' ? 60000 : 6000),
         ...(body ? {method:'POST', headers:{'Content-Type':'application/json'},
                     body:JSON.stringify(body)} : {})
     });

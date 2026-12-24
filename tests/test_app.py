@@ -139,6 +139,26 @@ class Routes(Offline):
         self.assertNotIn('session_id', items[0])
         self.assertNotIn('autoReplace', items[0])
 
+    def test_manual_cancel_requires_original_session(self):
+        self.client.cancel_course.return_value = dict(code=0)
+        data = dict(kcrwdm='old', xklxdm='08')
+        self.assertEqual(self.http.post('/api/courses/cancel', json=data).json['code'], -409)
+        self.client.cancel_course.assert_not_called()
+        self.assertEqual(self.http.post('/api/courses/cancel', json=dict(data, session_id='session')).json['code'], 0)
+        self.client.cancel_course.assert_called_once()
+
+    def test_invalid_save_keeps_list(self):
+        self.http.post('/api/grab_list', json={'items':[{'kcrwdm':'old'}]})
+        for data in [{}, {'items':[None]}, {'items':None}]:
+            self.assertEqual(self.http.post('/api/grab_list', json=data).status_code, 400)
+        self.assertEqual(self.http.get('/api/grab_list').json['data'][0]['kcrwdm'], 'old')
+
+    def test_incomplete_page_is_not_success(self):
+        for result in [dict(rows=[], total='2'), dict(rows=[], partial=True),
+                       dict(rows=[], code=True), dict(rows=[], code=429)]:
+            self.client.query_yxkc.return_value = result
+            self.assertLess(self.http.get('/api/courses/selected').json['code'], 0)
+
     def test_changed_session(self):
         for action in ['cancel','add']:
             r = self.http.post('/api/courses/'+action, json={'kcrwdm':'id','session_id':'another'})

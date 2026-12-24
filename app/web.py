@@ -286,7 +286,7 @@ def cancel_course():
 
     if not data.get('kcrwdm'):
         return jsonify(code=-1, message='缺少课程任务码')
-    if data.get('session_id') and data['session_id'] != client.session_id:
+    if not data.get('session_id') or data['session_id'] != client.session_id:
         return jsonify(code=-409, message='登录会话已更换，原任务授权已失效')
     result = client.cancel_course(
         data.get('kcrwdm', ''),
@@ -310,7 +310,9 @@ def get_grab_list():
 @tasks.when_idle
 def save_grab_list():
     data = request.json or {}
-    items = data.get('items', [])
+    items = data.get('items') if isinstance(data, dict) else None
+    if not isinstance(items, list) or not all(isinstance(c, dict) for c in items):
+        return jsonify(code=-1, message='课程列表格式错误，未保存'), 400
     cleaned = tasks.clean_items(items)
     storage.save_grab_list(cleaned)
     return jsonify({'code': 0, 'message': f'已保存 {len(cleaned)} 门课程'})

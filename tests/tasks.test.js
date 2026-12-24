@@ -87,3 +87,48 @@ test('后台重启后清除旧任务视图，不提交旧计划', () => {
     assert.equal(t.elements['progress-card'].style.display,'none');
     assert.equal(t.run('currentTask.id'),null);
 });
+
+test('后发的冲突预览优先，旧响应不覆盖原课编号', async () => {
+    const t = runtime();
+    await t.run(`
+        grabCourses = [{kcrwdm:'target'}];
+        let finish;
+        taskRequest = () => new Promise(resolve => finish = resolve);
+        const oldPreview = refreshPreviews();
+        taskRequest = async () => ({previews:{target:{status:'matched', matches:[{kcrwdm:'new'}]}}});
+        refreshPreviews().then(() => {
+            finish({previews:{target:{status:'matched', matches:[{kcrwdm:'old'}]}}});
+            return oldPreview;
+        });
+    `);
+    assert.match(t.run("previewText(grabCourses[0])"), /new/);
+});
+
+test('其他页面启动任务时丢弃仍在等待的批量查询', async () => {
+    const t = runtime();
+    await t.run(`
+        applyTask({id:null,active:false,state:'idle'});
+        let resume;
+        document.querySelectorAll = q => q === '.chk-course:checked' ? [{dataset:{kcptdm:'p'}}] : [];
+        apiQueryDetail = () => new Promise(resolve => resume = resolve);
+        apiSaveGrabList = () => calls.push('save');
+        const batch = addCheckedToGrab();
+        applyTask(snapshot);
+        resume({code:0,rows:[{kcrwdm:'stale'}]});
+        batch
+    `);
+    assert.deepEqual(t.calls, []);
+    assert.equal(t.run('grabCourses.length'), 0);
+    assert.equal(t.elements['btn-grab-start'].disabled, true);
+});
+
+test('手动退选携带已选课表对应的会话编号', async () => {
+    const t = runtime();
+    await t.run(`
+        reviewAction = async () => true;
+        reviewClass = () => null;
+        apiCancelCourse = async (...args) => { calls.push(...args); return {code:-409}; };
+        doCancel({kcrwdm:'old',kcmc:'体育',_xklxdm:'02',jxbdm:'class'},'original-session')
+    `);
+    assert.deepEqual(t.calls, ['old','体育','02','class','original-session']);
+});
