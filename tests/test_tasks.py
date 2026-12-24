@@ -104,6 +104,14 @@ class Tasks(unittest.TestCase):
         self.assertEqual(self.run_now()['state'], 'failed')
         self.client.add_course.assert_called_once()
 
+    def test_requested_without_authorization_never_drops(self):
+        self.client.add_course.side_effect = [CONFLICT, OK]
+        status = self.run_now(requested=['new'], pairs={})
+        self.assertEqual(status['excluded'], ['new'])
+        self.assertTrue(any('只选不退' in row['text'] for row in status['logs']))
+        self.assertEqual(status['success'], 1)
+        self.client.cancel_course.assert_not_called()
+
     def test_restore_once(self):
         self.replacement()
         status = self.run_now()

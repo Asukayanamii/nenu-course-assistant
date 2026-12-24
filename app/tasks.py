@@ -94,6 +94,10 @@ class Task:
                     old['kcrwdm'] in used or old.get('_xklxdm') not in POOLS):
                 raise ValueError('配对重复、会话变化或授权无效，请重新核对')
             used.add(old['kcrwdm'])
+        requested = payload.get('requested', [])
+        if not isinstance(requested, list) or any(key not in ids for key in requested):
+            raise ValueError('替换目标无效')
+        self.excluded = set(requested).difference(self.pairs)
         self.skip = payload.get('skip', True) is not False
         self.start_at = payload.get('startAt', 0)
         now = time.time() * 1000
@@ -131,6 +135,7 @@ class Task:
                 return dict(code=0, unchanged=True)
             return dict(code=0, id=self.id, version=version, state=self.state,
                         active=self.state in ACTIVE, startAt=self.start_at,
+                        excluded=sorted(self.excluded),
                         replacements={key: {k: old.get(k) for k in ('kcmc', 'kcrwdm', 'jxbmc', 'teaxms')}
                                       for key, old in self.pairs.items()},
                         items=deepcopy(self.courses), progress=self.progress.copy(),
@@ -333,6 +338,10 @@ class Task:
             self.log(f'后台任务启动，共 {len(queue)} 个教学班 · 选课间隔 {round(self.delay*1000)} ms'
                      f' · 轮次间隔 {round(self.cycle*1000)} ms · {policy}',
                      summary=f'抢课启动，目标 {len(queue)} 门')
+            for c in queue:
+                if c['kcrwdm'] in self.excluded:
+                    reason = '已开启跳过冲突' if self.skip else '未能核对唯一且已授权的原班'
+                    self.log(f'{label(c)} · {reason}，本次只选不退', 'warn')
         number = 0
         while queue:
             number += 1

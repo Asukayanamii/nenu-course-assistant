@@ -134,10 +134,14 @@ def interact(url, writes, dialogs, errors, entered, release):
         assert page.input_value('#f-req-delay') == '150'
         assert page.input_value('#f-cycle-delay') == '450'
         assert not page.is_checked('#f-skip-conflict')
-        page.click('#grab-tbody .slider')
         page.locator('.conflict-preview', has_text='原课 · old').wait_for()
+        page.click('#grab-tbody .slider')
+        page.locator('.conflict-preview', has_text='本次允许退选').wait_for()
+        page.click('#f-skip-conflict + .slider')
+        page.locator('.conflict-preview', has_text='已启用跳过冲突').wait_for()
+        page.click('#f-skip-conflict + .slider')
         assert not writes
-        page.click('#btn-grab-start')
+        page.click('#review-plan')
         dialog = page.get_by_role('dialog')
         dialog.wait_for()
         assert dialog.locator('code').all_text_contents() == ['old', 'new']
@@ -155,9 +159,9 @@ def interact(url, writes, dialogs, errors, entered, release):
         page.click('#review .btn-outline')
         assert not writes
         page.click('#nav-grab')
-        page.click('#btn-grab-start')
         with page.expect_response('**/api/task/start'):
-            page.click('#review-accept')
+            page.click('#btn-grab-start')
+        assert not dialog.is_visible()
         assert entered.wait(5), errors
         page.close()
         release.set()

@@ -126,6 +126,7 @@ table tr:hover td { background: #fafbfc; }
 .toggle input:checked + .slider::before { transform:translateX(18px); }
 .toggle-label { font-size:12px; white-space:nowrap; }
 .conflict-preview { font-size:12px; min-width:140px; max-width:260px; white-space:normal; overflow-wrap:anywhere; }
+.toggle input[data-unavailable] + .slider { opacity:.45; cursor:not-allowed; }
 .toggle-sm { width:32px; height:18px; }
 .toggle-sm .slider::before { width:12px; height:12px; left:3px; top:3px; }
 .toggle-sm input:checked + .slider::before { transform:translateX(14px); }
@@ -407,7 +408,7 @@ table tr:hover td { background: #fafbfc; }
             <button class="btn btn-sm btn-outline" id="reset-delays" onclick="resetDelays()">恢复默认间隔</button>
             <div class="toggle-wrap" style="padding-top:18px">
                 <label class="toggle">
-                    <input type="checkbox" id="f-skip-conflict" checked>
+                    <input type="checkbox" id="f-skip-conflict" onchange="updatePreviews()" checked>
                     <span class="slider"></span>
                 </label>
                 <span class="toggle-label">跳过时间冲突</span>
@@ -424,9 +425,10 @@ table tr:hover td { background: #fafbfc; }
         </div>
         <p class="text-muted" style="margin-bottom:6px">设置时间后点击开始任务。电脑需保持唤醒，超过预定时间 60 秒不再启动。</p>
         <p class="text-muted" style="margin-bottom:10px">轮末两种间隔相加。轮次间隔填 0 时按 300 毫秒执行。普通失败将持续重试，可随时停止。</p>
-        <p class="text-muted" style="margin-bottom:10px">加入时按课表预判冲突。要自动替换，请打开对应教学班的开关，关闭「跳过时间冲突」，启动时核对原课名称和编号。替换会先退课，无法保证原名额可恢复。停止不会撤销已提交的请求。</p>
+        <p class="text-muted" style="margin-bottom:10px"><strong>打开自动替换即授权本次任务退选开关旁显示的原班。</strong>请先核对编号并关闭「跳过时间冲突」。启动后不再弹窗。未显示唯一原班、原班变化或重复授权时只选不退。退课后无法保证恢复名额。</p>
         <div class="toolbar">
             <button class="btn btn-success" id="btn-grab-start" disabled onclick="startGrab()">开始任务</button>
+            <button class="btn btn-outline" id="review-plan" onclick="showReplacementPlan()">查看替换安排</button>
             <button class="btn btn-danger" id="btn-grab-stop" onclick="stopGrab()" disabled>停止</button>
             <span id="grab-state" class="text-muted">就绪</span>
         </div>

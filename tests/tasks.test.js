@@ -132,3 +132,54 @@ test('手动退选携带已选课表对应的会话编号', async () => {
     `);
     assert.deepEqual(t.calls, ['old','体育','02','class','original-session']);
 });
+
+test('开关只绑定勾选时的教学班和会话，不能转移给后来匹配的原班', () => {
+    const t = runtime();
+    t.run(`
+        grabCourses=[{kcrwdm:'new'}];
+        const old={kcrwdm:'old',kcmc:'体育',_xklxdm:'02',jxbdm:'a'};
+        const info={sessionId:'s',status:'matched',matches:[old]};
+        previews.set('new',info);
+        toggleReplacement(0,{checked:true});
+    `);
+    assert.equal(t.run("replacementPlan(false).pairs.get('new').kcrwdm"), 'old');
+    assert.equal(t.run("replacementPlan(true).pairs.size"), 0);
+    for (const change of ["{kcrwdm:'different'}", "{_xklxdm:'06'}", "{jxbdm:'b'}", "{kcmc:'其他'}"]) {
+        assert.equal(t.run("info.matches=[{...old, ..."+change+"}];replacementPlan(false).pairs.size"), 0);
+    }
+    assert.equal(t.run("info.matches=[old];info.sessionId='new';replacementPlan(false).pairs.size"), 0);
+});
+
+test('重复原班仅影响对应目标，其他替换照常授权', () => {
+    const t = runtime();
+    t.run(`
+        grabCourses=['a','b','c'].map(kcrwdm => ({kcrwdm}));
+        grabCourses.forEach(({kcrwdm}, i) => {
+            previews.set(kcrwdm,{status:'matched',sessionId:'s',matches:[{kcrwdm:i===2?'unique':'shared'}]});
+            toggleReplacement(i,{checked:true});
+        });
+    `);
+    assert.deepEqual(Array.from(t.run('[...replacementPlan(false).pairs.keys()]')), ['c']);
+    assert.equal(t.run("grabCourses.push({kcrwdm:'unique'});replacementPlan(false).pairs.size"), 0);
+});
+
+test('已授权原班一致时直接启动，无需打开安排窗口', async () => {
+    const t = runtime();
+    await t.run(`
+        applyTask({id:null,state:'idle',active:false});
+        const localStorage = {setItem(){}};
+        document.getElementById('start-at').validity = {valid:true};
+        document.getElementById('btn-grab-start').focus = () => {};
+        document.getElementById('f-skip-conflict').checked = false;
+        readDelay = () => 300;
+        grabCourses=[{kcrwdm:'target'}];
+        const preview = {status:'matched',matches:[{kcrwdm:'old',kcmc:'体育',jxbdm:'01',_xklxdm:'02'}]};
+        previews.set('target',{...preview,sessionId:'s'});
+        toggleReplacement(0,{checked:true});
+        taskRequest = async () => ({session_id:'s',previews:{target:preview}});
+        sendCommand = async (path, body) => calls.push(path, body.pairs.target.kcrwdm);
+        reviewAction = () => { throw Error('不应弹窗'); };
+        startGrab()
+    `);
+    assert.deepEqual(t.calls, ['/start','old']);
+});
