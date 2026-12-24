@@ -30,12 +30,13 @@ def smoke():
     client.query_kxkc.return_value = dict(rows=[target])
 
     def add(key, *args, **kw):
-        writes.append('add:'+key)
+        writes.append(('confirm:' if kw.get('hlct') == 1 else 'add:') + key)
         if len(writes) == 1:
             entered.set()
             assert release.wait(20)
+        if len(writes) <= 2:
             return dict(code=-2, message='与 您的《原课》上课时间有冲突')
-        return dict(code=-1 if len(writes) == 3 else 0, message='已满')
+        return dict(code=-1 if len(writes) == 4 else 0, message='已满')
 
     client.add_course.side_effect = add
     client.cancel_course.side_effect = lambda key,*a,**kw: (writes.append('cancel:'+key),dict(code=0))[1]
@@ -168,7 +169,7 @@ def interact(url, writes, dialogs, errors, entered, release):
         page.goto(url)
         page.click('#nav-grab')
         page.locator('#progress-list').get_by_text('改选失败，已补回原课').wait_for()
-        assert writes == ['add:new','cancel:old','add:new','add:old'], writes
+        assert writes == ['add:new','confirm:new','cancel:old','add:new','add:old'], writes
         assert not dialogs, dialogs
         log = page.locator('#status-log')
         assert '抢课启动，目标 1 门' in log.inner_text()

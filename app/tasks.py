@@ -182,23 +182,33 @@ class Task:
     def selected(self):
         return self.query(POOLS, self.client.query_yxkc)
 
-    def write_result(self, result, c, action):
+    def write_result(self, result, c, action, *, can_confirm=False):
         try:
             code = checked(result)
         except Halt:
             self.log(f'{action} · {label(c)} · {describe(result)}', 'fail',
                      f"{action}异常 [{c['kcmc']}]，请核对结果")
             raise
+        if can_confirm and code == -2:
+            return code
         if code < 0 and (action != '选课' or code == -401):
             self.log(f'{action} · {label(c)} · {describe(result)}', 'warn',
                      f"{action}失败 [{c['kcmc']}]: {brief(result)}")
         return code
 
     def add(self, c, action='选课'):
+        pool = c.get('_xklxdm') or c.get('xklxdm') or None
         self.checkpoint()
-        result = self.client.add_course(c['kcrwdm'], c['kcmc'],
-                                        xklxdm=c.get('_xklxdm') or c.get('xklxdm') or None)
-        code = self.write_result(result, c, action)
+        result = self.client.add_course(c['kcrwdm'], c['kcmc'], xklxdm=pool)
+        # v2.2.0 的确认只适用于选入目标班，补回原班始终只请求一次。
+        can_confirm = action in ('选课', '改选')
+        code = self.write_result(result, c, action, can_confirm=can_confirm)
+        if can_confirm and code == -2:
+            self.log(f'{action} · {label(c)} · {describe(result)}', 'info',
+                     f"二次确认 [{c['kcmc']}]")
+            self.checkpoint()
+            result = self.client.add_course(c['kcrwdm'], c['kcmc'], hlct=1, xklxdm=pool)
+            code = self.write_result(result, c, action)
         return code, result
 
     def replace(self, c, message):
@@ -294,7 +304,7 @@ class Task:
             if self.skip:
                 status = '已跳过冲突' if time_conflict else '按跳过设置处理（-2）'
                 return Skipped(status, detail, f"跳过 [{c['kcmc']}]: {brief(result)}")
-            if c['kcrwdm'] in self.pairs:
+            if time_conflict and c['kcrwdm'] in self.pairs:
                 self.log(f'选课 · {label(c)} · {detail}', 'info', summary)
                 return self.replace(c, msg)
             if time_conflict:

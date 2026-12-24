@@ -10,7 +10,7 @@ from app import tasks, web
 
 OLD = dict(xqjc='星期二05,06节', kcmc='原课', kcrwdm='old', jxbdm='class', _xklxdm='02', session_id='s')
 NEW = dict(xqjc='星期二05,06节', kcmc='目标', kcrwdm='new', xklxdm='08', kcptdm='p', jxbrs=1, pkrs=2)
-CONFLICT = dict(code=-2, message='与 您的《原课》上课时间有冲突')
+CONFLICT = dict(code=-1, message='与 您的《原课》上课时间有冲突')
 OK = dict(code=0)
 
 
@@ -54,6 +54,55 @@ class Tasks(unittest.TestCase):
         selected = iter([[OLD], later or []])
         self.client.query_yxkc.side_effect = lambda xklxdm, **kw: dict(
             rows=next(selected) if xklxdm == '02' else [])
+
+    def test_confirm_success_before_skip_or_replace(self):
+        for skip in (True, False):
+            self.client.add_course.reset_mock()
+            self.client.add_course.side_effect = [dict(CONFLICT, code=-2), OK]
+            status = self.run_now(skip=skip)
+            self.assertEqual((status['success'], status['round']), (1, 1))
+            first, second = self.client.add_course.call_args_list
+            self.assertEqual(first.args, second.args)
+            self.assertEqual(second.kwargs, dict(xklxdm='08', hlct=1))
+            self.client.cancel_course.assert_not_called()
+
+    def test_second_reply_supersedes_first_conflict(self):
+        self.client.add_course.side_effect = [dict(CONFLICT, code=-2), dict(code=-1, message='已满'), OK]
+        self.assertEqual(self.run_now()['round'], 2)
+        self.client.query_yxkc.assert_not_called()
+        self.client.cancel_course.assert_not_called()
+
+    def test_confirmation_after_cancellation(self):
+        self.replacement()
+        self.client.add_course.side_effect = [CONFLICT, dict(code=-2), OK]
+        self.assertEqual(self.run_now()['success'], 1)
+        self.client.cancel_course.assert_called_once()
+        self.assertEqual([c.args[0] for c in self.client.add_course.call_args_list], ['new'] * 3)
+        self.assertEqual(self.client.add_course.call_args.kwargs['hlct'], 1)
+
+    def test_no_confirmation_on_restore(self):
+        self.replacement()
+        self.client.add_course.side_effect = [CONFLICT, dict(code=-1), dict(code=-2), OK]
+        self.assertEqual(self.run_now()['state'], 'failed')
+        self.assertEqual(self.client.add_course.call_count, 3)
+
+    def test_stop_prevents_confirmation(self):
+        task = self.task()
+        self.client.add_course.side_effect = lambda *a, **kw: (task.stop(), dict(code=-2))[1]
+        task.run()
+        self.assertEqual(task.state, 'stopped')
+        self.client.add_course.assert_called_once()
+
+    def test_uncertain_confirmation_after_drop_never_restores(self):
+        self.replacement()
+        self.client.add_course.side_effect = [CONFLICT, dict(code=-2), dict(code=-503)]
+        self.assertEqual(self.run_now()['state'], 'failed')
+        self.assertEqual([c.args[0] for c in self.client.add_course.call_args_list], ['new'] * 3)
+
+    def test_rate_limit_precedes_confirmation(self):
+        self.client.add_course.return_value = dict(code=-2, msg='请求过于频繁')
+        self.assertEqual(self.run_now()['state'], 'failed')
+        self.client.add_course.assert_called_once()
 
     def test_restore_once(self):
         self.replacement()
@@ -168,7 +217,7 @@ class Tasks(unittest.TestCase):
 
     def test_compact_retry_and_stop(self):
         t = self.task(pairs={})
-        self.client.add_course.side_effect = [dict(code=-2, message='请确认'), CONFLICT]
+        self.client.add_course.side_effect = [dict(code=-1, message='请确认'), CONFLICT]
         t.wait = lambda seconds: t.stop() if t.round == 2 else None
         t.run()
         logs = t.snapshot()['logs']
@@ -189,7 +238,7 @@ class Tasks(unittest.TestCase):
         self.assertIn('因时间冲突跳过 1门', logs[-1]['text'])
 
     def test_diagnostics_distinguish_code_from_time_conflict(self):
-        self.client.add_course.side_effect = [dict(code=-2,message='需要本人确认'), CONFLICT, OK]
+        self.client.add_course.side_effect = [dict(code=-2,message='需要本人确认'), dict(CONFLICT, code=-2), OK]
         status = self.run_now(pairs={})
         logs = [row['text'] for row in status['logs'] if 'code=-2' in row['text']]
         self.assertEqual(len(logs), 2)
@@ -197,7 +246,7 @@ class Tasks(unittest.TestCase):
         self.assertNotIn('时间冲突', logs[0])
         self.assertIn('冲突课程《原课》', logs[1])
         self.assertIn(CONFLICT['message'], logs[1])
-        self.assertEqual(status['round'], 3)
+        self.assertEqual(status['round'], 2)
         self.client.cancel_course.assert_not_called()
 
     def test_missing_message_does_not_invent_conflict(self):
@@ -205,7 +254,7 @@ class Tasks(unittest.TestCase):
         status = self.run_now(skip=True)
         self.assertTrue(any('code=-2 · 服务端未提供提示' in r['text'] for r in status['logs']))
         self.assertNotIn('冲突', status['progress']['new'])
-        self.client.add_course.assert_called_once()
+        self.assertEqual(self.client.add_course.call_count, 2)
 
     def test_credential_does_not_enter_task_snapshot(self):
         self.client.add_course.side_effect = [
