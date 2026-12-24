@@ -1,10 +1,12 @@
 # Cookie 与会话架构
 
-本文档记录本系统与学校教务系统之间**登录态维持机制**的完整设计，
-包括实测得出的 Cookie 语义、续期链路、模块职责，以及若干**容易踩错的关键约束**。
+本文记录现有实现的会话生命周期及开发期间的历史观察，供阅读源码和设计模拟测试时参考。
+学校的认证策略可能已变化。下面涉及的响应、有效期和跳转行为均不构成对当前服务的保证。
 
-> 文中的结论均来自对 `bkjx.nenu.edu.cn` / `authserver.nenu.edu.cn` 的实测，
-> 而非推测。学校系统若升级，相关判据可能需要重新验证（见 [排障](#排障)）。
+> **离线学习**：从 [接口与会话测试](../tests/test_app.py) 的 `test_html_expired` 开始。
+> 该用例用模拟的 HTML 响应代替真实认证页。无需登录，也不要采集、复制或分享真实凭据。
+> 文末诊断脚本可能使用本地登录数据并访问真实服务，不属于离线练习。
+> 如系统要求额外认证，请按官方提示完成；未获相应授权时请停止操作。
 
 ---
 
@@ -17,7 +19,7 @@
 | 认证中心 | `https://authserver.nenu.edu.cn` |
 | 业务会话寿命 | `JSESSIONID` 数小时即失效 |
 | 长期凭据 | CAS 票根 `CASTGC`（HttpOnly，服务器下发） |
-| 多因子风控 | 启用，非可信浏览器需额外校验；**浏览器指纹 Cookie 可让风控放行** |
+| 多因子风控 | 认证服务可能按设备状态要求额外校验 |
 | 并发会话 | **单会话限制**：同账号新登录会顶掉旧会话 |
 
 ### 单会话限制的实际表现
@@ -45,7 +47,7 @@
 | `route` | `authserver` | 负载均衡节点粘性 | ❌ |
 | `acw_tc` | 两域 | 网关限流/追踪 | ❌ |
 | `iPlanetDirectoryPro` | `.nenu.edu.cn` | ⚠️ **名字像 CAS 票据，但实测不被认证中心认可** | ❌ |
-| `MULTIFACTOR_BROWSER_FINGERPRINT` | `authserver` | **浏览器指纹，多因子风控放行的钥匙** | ✅ 长期有效（前端 JS 写入，过期时间设为 2099 年） |
+| `MULTIFACTOR_BROWSER_FINGERPRINT` | `authserver` | 设备标识，属于敏感会话数据 | 历史观察中的本地过期时间不代表服务端信任期限 |
 | `WIS_PER_ENC` / `REFERERCE_TOKEN` / `happyVoyage` | `authserver` | 认证中心业务 Cookie（偏好、防重放、会话加固） | 随会话 |
 
 ### 实测依据（关键结论的验证过程）
@@ -57,9 +59,8 @@
 **`MOD_AUTH_CAS` 无法复用**：它的值是标准 `ST-` 格式，服务票据按 CAS 设计就是一次性的，
 浏览器已经用它换过登录态，再拿出来必然被拒。
 
-**票根才是钥匙**：`CASTGC` 单独使用会被多因子风控拦到 `reAuthCheck`；
-**必须同时携带 `MULTIFACTOR_BROWSER_FINGERPRINT`** 才能无感放行。
-这解释了为什么浏览器里登录毫无阻碍，而脚本裸奔就会被拦。
+**设备校验**：历史测试中，相同账号在不同浏览器状态下收到的认证响应不同。
+客户端需要区分业务响应、认证跳转和额外校验页。遇到额外验证时应交还用户处理。
 
 ---
 
@@ -105,7 +106,7 @@ AUTH_SESSION_COOKIE_NAMES  # 认证侧会话 Cookie，判定为认证侧来源�
 认证中心 CASTGC + MULTIFACTOR_BROWSER_FINGERPRINT
    │
    ├─ GET https://authserver.nenu.edu.cn/authserver/login?service=<选课系统 SSO 入口>
-   │      └─ 风控放行，302 回跳，Location 携带一次性 ticket
+   │      └─ 认证成功时，302 回跳，Location 携带一次性 ticket
    │
    ├─ GET https://bkjx.nenu.edu.cn/new/ssoLogin?ticket=ST-xxxxx
    │      └─ 选课系统校验票据，下发**新的** JSESSIONID
@@ -302,7 +303,7 @@ _looks_like_login_page(resp)                        # 返回登录页 HTML
 |------|------|
 | **绝不存储账号密码** | 票根换票不需要密码，安全面与手动登录一致 |
 | **浏览器使用独立 profile** | `data/browser-profile/`，不读写用户日常浏览器的收藏/历史/密码 |
-| **不主动完成多因子认证** | 只做「票根换票」，不触发登录风控；指纹 Cookie 让风控自然放行 |
+| **不主动完成多因子认证** | 仅尝试会话续期。是否需要重新认证由服务端决定 |
 | **无票根不关浏览器** | 见 §5.1，避免丧失唯一续期来源 |
 | **粘贴失败不影响已有会话** | 早期实现会因一次无效粘贴就把界面置为未登录 |
 | **敏感目录全部 gitignore** | `data/storage.json`、`data/browser-profile/`、`dist/data/` 均含登录态 |
