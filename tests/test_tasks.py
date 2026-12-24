@@ -77,9 +77,9 @@ class Tasks(unittest.TestCase):
         self.assertEqual(self.client.add_course.call_count, 3)
 
     def test_ambiguous_original(self):
-        self.client.add_course.return_value = CONFLICT
+        self.client.add_course.side_effect = [CONFLICT, OK]
         self.client.query_yxkc.return_value = dict(rows=[OLD, dict(OLD, kcrwdm='other')])
-        self.run_now()
+        self.assertEqual(self.run_now()['round'], 2)
         self.client.cancel_course.assert_not_called()
 
     def test_skip_wins(self):
@@ -138,13 +138,71 @@ class Tasks(unittest.TestCase):
         self.assertEqual(self.run_now()['state'], 'failed')
         self.client.add_course.assert_not_called()
 
-    def test_maximum_rounds_and_minimum_delay(self):
-        self.client.add_course.return_value = dict(code=-1, message='已满')
-        t = self.task(delay=0, cycle=-5)
-        self.assertEqual((t.delay,t.cycle), (2,5))
-        t.wait = Mock()
+    def test_legacy_delay_defaults_and_zero(self):
+        for options, expected in [({}, (200, 300)), ({'delay':0,'cycle':0}, (0, 300)),
+                                  ({'delay':150,'cycle':450}, (150, 450))]:
+            state = self.task(**options).snapshot()
+            self.assertEqual((state['delay'], state['cycle']), expected)
+        for bad in [dict(delay=-1), dict(cycle=-1), dict(delay=True), dict(cycle=1.1)]:
+            with self.assertRaises(ValueError):
+                self.task(**bad)
+
+    def test_retry_past_ten_rounds_and_wait_after_last_course(self):
+        self.client.add_course.side_effect = [dict(code=-1, message='暂不可选')]*11 + [OK]
+        t = self.task(delay=150, cycle=450)
+        waits = []
+        t.wait = waits.append
         t.run()
-        self.assertEqual(self.client.add_course.call_count, 10)
+        self.assertEqual((t.round, t.success, t.state), (12, 1, 'done'))
+        self.assertEqual(waits, [0.15, 0.45]*11)
+
+    def test_conflict_without_pair_stays_in_order(self):
+        self.items = [dict(NEW,kcrwdm='a'),dict(NEW,kcrwdm='b')]
+        self.client.add_course.side_effect = [CONFLICT, OK, OK]
+        t = self.task(pairs={}, skip=False, delay=125, cycle=700)
+        waits = []
+        t.wait = waits.append
+        t.run()
+        self.assertEqual([c.args[0] for c in self.client.add_course.call_args_list], ['a','b','a'])
+        self.assertEqual(waits, [0.125, 0.125, 0.7])
+        self.assertEqual(t.success, 2)
+        self.client.query_yxkc.assert_not_called()
+        self.client.cancel_course.assert_not_called()
+
+    def test_only_cycle_delay_when_course_delay_zero(self):
+        self.client.add_course.side_effect = [dict(code=-1, message='上课时间有冲突'), OK]
+        t = self.task(pairs={}, delay=0, cycle=1500)
+        waits = []
+        t.wait = waits.append
+        t.run()
+        self.assertEqual(waits, [1.5])
+        self.assertEqual(t.success, 1)
+
+    def test_stop_during_retry_wait(self):
+        self.client.add_course.return_value = dict(code=-1,message='已满')
+        t = self.task(delay=0, cycle=30000)
+        waiting = threading.Event()
+        wait = t.wait
+        def observe(seconds):
+            waiting.set()
+            wait(seconds)
+        t.wait = observe
+        t.worker.start()
+        try:
+            self.assertTrue(waiting.wait(1))
+        finally:
+            t.stop()
+            t.worker.join(1)
+        self.assertEqual(t.state, 'stopped')
+        self.client.add_course.assert_called_once()
+
+    def test_rate_limit_and_uncertain_results_stop(self):
+        for reply in [dict(code=-429),dict(code=-1, message='操作过于频繁'),
+                      dict(code=-503),dict(code=-502),dict(code=-409),{}]:
+            self.client.add_course.reset_mock()
+            self.client.add_course.side_effect = [reply, OK]
+            self.assertEqual(self.run_now()['state'], 'failed')
+            self.client.add_course.assert_called_once()
 
     def test_renew_only_pending(self):
         self.items = [dict(NEW, kcrwdm=k) for k in 'abc']
