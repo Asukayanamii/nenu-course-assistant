@@ -28,7 +28,7 @@ async function setCookie() {
         const d = await apiSetCookie(cookieStr);
         if (d.code >= 0) {
             showMsg('cookie-result', '验证通过：' + d.message, 'ok');
-            setLoginStatus(true, d.data);
+            setLoginStatus(true, d.data, d.session_id);
             loadCombos();
             loadWallet();
             refreshSessionStatus();
@@ -124,16 +124,29 @@ async function refreshSessionStatus() {
 }
 
 // 后台会话恢复（例如浏览器里刚登录成功）后，把右上角状态同步过来
+let syncingBadge = false;
 async function syncLoginBadge(s) {
-    if (!s || !s.has_cookies || !s.logged_in || loginState) return;
+    if (!s) return;
+    if (!s.logged_in || !s.has_cookies) {
+        if (loginState) setLoginStatus(false);
+        return;
+    }
+    if (loginState && s.session_id === previewSession) {
+        syncPreviews(s.session_id);
+        return;
+    }
+    if (syncingBadge) return;
+    syncingBadge = true;
     try {
         const d = await apiCheckLogin();
         if (!d.logged_in) return;
-        setLoginStatus(true, d.config);
+        setLoginStatus(true, d.config, d.session?.session_id);
         loadCombos();
         loadWallet();
         showTmpMsg('登录成功，登录态已同步');
-    } catch (e) { /* ignore */ }
+    } catch (e) { /* 下次状态同步时重试 */ } finally {
+        syncingBadge = false;
+    }
 }
 
 async function toggleAutoCloseBrowser(el) {
@@ -170,7 +183,7 @@ async function refreshBrowserSession() {
         showMsg('cookie-result', r.message, r.code === 0 ? 'ok' : 'err');
         renderSessionStatus(r);
         if (r.code === 0) {
-            setLoginStatus(true);
+            setLoginStatus(true, null, r.session_id);
         }
     } catch (e) {
         showMsg('cookie-result', '刷新失败：' + e.message, 'err');
@@ -196,7 +209,7 @@ async function renewSession() {
         renderSessionStatus(r);
         if (r.code === 0) {
             showMsg('cookie-result', '续期成功，会话已恢复', 'ok');
-            setLoginStatus(true);
+            setLoginStatus(true, null, r.session_id);
         } else {
             showMsg('cookie-result', '续期失败：' + (r.message || ''), 'err');
         }
@@ -207,9 +220,10 @@ async function renewSession() {
     }
 }
 
-function setLoginStatus(ok, cfg) {
+function setLoginStatus(ok, cfg, sessionId = null) {
     if (cfg) loginConfig = cfg;
     loginState = !!ok;
+    syncPreviews(sessionId, true);
     const data = loginConfig || {};
     const b = document.getElementById('login-badge');
     if (ok) {
@@ -484,14 +498,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (savedSkip !== null) document.getElementById('f-skip-conflict').checked = savedSkip === '1';
 
     await refreshTask();
-    if (!grabRunning) refreshPreviews();
     setInterval(refreshTask, 1200);
 
     // 检查登录状态
     try {
         const d = await apiCheckLogin();
         if (d.logged_in) {
-            setLoginStatus(true, d.config);
+            setLoginStatus(true, d.config, d.session?.session_id);
             loadCombos();
             loadWallet();
         }

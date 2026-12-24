@@ -136,6 +136,10 @@ async function taskRequest(path, body) {
                     body:JSON.stringify(body)} : {})
     });
     const data = await r.json();
-    if (!r.ok || data.code !== 0) throw new Error(data.message || '无法获取后台状态');
+    if (!r.ok || data.code !== 0) {
+        const error = new Error(data.message || '无法获取后台状态');
+        error.code = r.status === 429 ? -429 : data.code;
+        throw error;
+    }
     return data;
 }

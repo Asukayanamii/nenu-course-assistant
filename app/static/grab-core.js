@@ -60,7 +60,10 @@ function previewText(course, plan) {
     if (active) return '已授权退选 ' + courseLabel(active);
     if (currentTask?.active && currentTask.excluded?.includes(key)) return '本次只选不退';
     const info = previews.get(key);
-    if (!info) return '待核对';
+    if (!info) {
+        if (previewPending) return '正在核对课表…';
+        return loginState ? '待核对' : '等待登录，登录后自动核对';
+    }
     const labels = info.matches.map(courseLabel).join('、');
     if (info.status === 'matched') {
         if (!replacements.has(key)) return '可能冲突 · ' + labels;
@@ -68,8 +71,9 @@ function previewText(course, plan) {
         if (reason) return reason + '，不退课 · ' + labels;
         return '本次允许退选 · ' + labels;
     }
-    const status = {already:'已选此班', none:'未发现时间冲突', multiple:'多门冲突，不退课',
-                    unknown:'信息不全，不退课', failed:'查询失败，请刷新预览'}[info.status];
+    const status = {already:'已选此班，无需替换', none:'未发现时间冲突', multiple:'多门冲突，不退课',
+                    unknown:'信息不全，不退课', failed:'查询失败，请刷新预览',
+                    retry:'查询暂时失败，将自动重试', limited:'请求受限，请稍后刷新预览'}[info.status];
     return [status, labels].filter(Boolean).join(' · ');
 }
 
@@ -89,9 +93,40 @@ function updatePreviews() {
 }
 
 let previewVersion = 0;
-async function refreshPreviews(added = []) {
+let previewPending = false;
+let previewSession = null;
+let retryAt = 0;
+let retryCount = 0;
+
+// 只在会话变化或查询失败时重查。复用本地状态同步，不定时轮询学校课表。
+function syncPreviews(sessionId, force = false) {
+    if (grabRunning) {
+        previewSession = sessionId;
+        return;
+    }
+    if ((commandPending || addingBatch) && loginState) return;
+    const changed = sessionId !== previewSession;
+    if (changed || !loginState) {
+        previewSession = sessionId;
+        previewVersion++;
+        previewPending = false;
+        retryAt = retryCount = 0;
+        previews.clear();
+        replacements.clear();
+        renderGrabList();
+    }
+    if (!loginState || previewPending || !grabCourses.length) return;
+    if (changed || force || (retryAt && Date.now() >= retryAt)) {
+        return refreshPreviews([], !changed && !force);
+    }
+}
+
+async function refreshPreviews(added = [], retry = false) {
     if (!grabCourses.length || grabRunning) return;
     const version = ++previewVersion;
+    previewPending = true;
+    retryAt = 0;
+    if (!retry) retryCount = 0;
     if (!commandPending) {
         previews.clear();
         updatePreviews();
@@ -99,17 +134,33 @@ async function refreshPreviews(added = []) {
     try {
         const data = await taskRequest('/preview', {items:grabCourses});
         if (version !== previewVersion || grabRunning) return;
+        previewPending = false;
+        retryCount = 0;
         previews.clear();
         for (const [id, info] of Object.entries(data.previews)) previews.set(id, {...info, sessionId:data.session_id});
         updatePreviews();
         if (added.length === 1) showTmpMsg('已加入 ' + added[0].kcmc + ' · ' + previewText(added[0]));
         if (added.length > 1) showTmpMsg('已加入 ' + added.length + ' 个教学班，请在任务列表查看冲突');
         return data;
-    } catch {
+    } catch (error) {
         if (version !== previewVersion || grabRunning) return;
-        for (const c of grabCourses) previews.set(c.kcrwdm, {status:'failed', matches:[]});
+        previewPending = false;
+        if (error.code === -401) {
+            setLoginStatus(false);
+            return;
+        }
+        let status = error.code === -429 || error.code === 429 ? 'limited' : 'failed';
+        if (status !== 'limited' && retryCount < 3 && loginState &&
+                (error.code == null || error.code === -502 || error.code === -503 ||
+                 error.name === 'TimeoutError')) {
+            retryAt = Date.now() + [5000, 15000, 30000][retryCount++];
+            status = 'retry';
+        }
+        for (const c of grabCourses) previews.set(c.kcrwdm, {status, matches:[]});
         updatePreviews();
         if (added.length) showTmpMsg('已加入，暂时无法核对冲突');
+    } finally {
+        if (version === previewVersion) previewPending = false;
     }
 }
 
@@ -513,6 +564,8 @@ function applyTask(task) {
             document.getElementById('export-log').disabled = true;
             replacements.clear();
             previewVersion++;
+            previewPending = false;
+            retryAt = 0;
             previews.clear();
             renderGrabList();
         }
@@ -524,6 +577,8 @@ function applyTask(task) {
     if (task.id !== previous?.id) {
         if (task.active || previous?.id) {
             previewVersion++;
+            previewPending = false;
+            retryAt = 0;
             previews.clear();
             replacements.clear();
             if (!task.active) renderGrabList();

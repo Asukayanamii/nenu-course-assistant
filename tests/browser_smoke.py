@@ -23,7 +23,11 @@ def smoke():
 
     entered, release = threading.Event(), threading.Event()
     client = Mock(session_id='s')
-    client.check_login.return_value = False
+    # 首次打开时登录还未恢复，随后由后台状态同步发现登录成功。
+    checks = iter([False])
+    client.check_login.side_effect = lambda: next(checks, True)
+    client.load_combo.return_value = []
+    client.get_xfqb.return_value = {}
     client.query_yxkc.side_effect = lambda **kw: dict(rows=[original] if (
         kw['xklxdm'] == '02' and 'cancel:old' not in writes) else [])
     client.query_hzkc.return_value = dict(rows=[dict(kcbh='001', kcptdm='p', kcmc="Teacher's 课程")])
@@ -44,7 +48,8 @@ def smoke():
     with tempfile.TemporaryDirectory() as tmp, patch.multiple(
         storage, DATA_DIR=tmp, DATA_FILE=str(Path(tmp)/'storage.json'),
         TEMPLATE_FILE=str(Path(tmp)/'template.json')
-    ), patch.multiple(session_manager, get_client=lambda:client, status=lambda:{},
+    ), patch.multiple(session_manager, get_client=lambda:client, persist=lambda:None,
+                      status=lambda:dict(session_id='s', logged_in=True, has_cookies=True),
                       start_heartbeat=lambda:None), patch('main._resume_browser'), patch(
         'requests.Session.request', side_effect=AssertionError('external request')
     ):
@@ -71,8 +76,21 @@ def interact(url, writes, dialogs, errors, entered, release):
         page.context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.on('dialog', lambda d: (dialogs.append(d.message), d.accept()))
-        page.goto(url)
+        previews = []
+        page.on('request', lambda r: previews.append(r.url) if r.url.endswith('/api/task/preview') else None)
+        with page.expect_response('**/api/cookies/check'):
+            page.goto(url)
         page.click('#nav-grab')
+        page.locator('.conflict-preview', has_text='等待登录').wait_for()
+        assert not previews
+        assert page.locator('#grab-tbody input[type=checkbox]').is_disabled()
+        with page.expect_response('**/api/task/preview'):
+            page.evaluate('refreshSessionStatus()')
+        page.locator('.conflict-preview', has_text='原课 · old').wait_for()
+        assert page.locator('#grab-tbody input[type=checkbox]').is_enabled()
+        page.evaluate('refreshSessionStatus()')
+        assert len(previews) == 1
+        assert not writes
         page.evaluate('''() => {
             window.messages = [];
             window.Notification = class {
