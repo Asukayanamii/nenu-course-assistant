@@ -76,7 +76,8 @@ def set_cookies():
         tgt = client.has_ticket()
         msg = ('验证通过（已开启自动续期）' if tgt
                else '验证通过（纯粘贴模式：将尽力保活，失效后需重新粘贴）')
-        return jsonify({'code': 0, 'message': msg, 'data': result['data'], 'tgt_present': tgt})
+        return jsonify({'code': 0, 'message': msg, 'data': result['data'], 'tgt_present': tgt,
+                        'session_id': client.session_id})
     else:
         return jsonify({'code': -1, 'message': _diagnose_failure(cookie_dict, result)})
 

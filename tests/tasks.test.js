@@ -183,3 +183,42 @@ test('已授权原班一致时直接启动，无需打开安排窗口', async ()
     `);
     assert.deepEqual(t.calls, ['/start','old']);
 });
+
+test('临时错误退避后自动恢复，成功后不再重复查课表', async () => {
+    const t = runtime();
+    await t.run(`
+        loginState=true;
+        grabCourses=[{kcrwdm:'target'}];
+        taskRequest=async () => {
+            calls.push('preview');
+            if (calls.length===1) throw Object.assign(Error(), {code:-503});
+            return {session_id:'s',previews:{target:{status:'already',matches:[]}}};
+        };
+        syncPreviews('s')
+    `);
+    assert.equal(t.run('previews.get("target").status'),'retry');
+    await t.run("syncPreviews('s')");
+    assert.equal(t.calls.length,1);
+    await t.run("retryAt=1; syncPreviews('s')");
+    await t.run("syncPreviews('s')");
+    assert.equal(t.calls.length,2);
+    assert.equal(t.run('previewText(grabCourses[0])'),'已选此班，无需替换');
+    assert.equal(t.run("previewOriginal('target')"),null);
+});
+
+test('限流不自动重试，切换会话清除旧授权', async () => {
+    const t = runtime();
+    await t.run(`
+        loginState=true;
+        grabCourses=[{kcrwdm:'target'}];
+        previewSession='old';
+        replacements.set('target',{session_id:'old'});
+        taskRequest=async () => {calls.push('preview'); throw Object.assign(Error(),{code:-429});};
+        syncPreviews('new')
+    `);
+    assert.equal(t.run('replacements.size'),0);
+    assert.equal(t.run("previews.get('target').status"),'limited');
+    await t.run("syncPreviews('new')");
+    assert.equal(t.calls.length,1);
+    assert.equal(t.run('retryAt'),0);
+});
