@@ -32,7 +32,6 @@ async function setCookie() {
             loadCombos();
             loadWallet();
             refreshSessionStatus();
-            resumeGrabIfPaused();
         } else {
             // 粘贴失败不影响已有会话，不清空登录状态
             showMsg('cookie-result', '失败：' + d.message, 'err');
@@ -133,7 +132,6 @@ async function syncLoginBadge(s) {
         setLoginStatus(true, d.config);
         loadCombos();
         loadWallet();
-        resumeGrabIfPaused();
         showTmpMsg('登录成功，登录态已同步');
     } catch (e) { /* ignore */ }
 }
@@ -173,7 +171,6 @@ async function refreshBrowserSession() {
         renderSessionStatus(r);
         if (r.code === 0) {
             setLoginStatus(true);
-            resumeGrabIfPaused();
         }
     } catch (e) {
         showMsg('cookie-result', '刷新失败：' + e.message, 'err');
@@ -200,7 +197,6 @@ async function renewSession() {
         if (r.code === 0) {
             showMsg('cookie-result', '续期成功，会话已恢复', 'ok');
             setLoginStatus(true);
-            resumeGrabIfPaused();
         } else {
             showMsg('cookie-result', '续期失败：' + (r.message || ''), 'err');
         }
@@ -421,7 +417,7 @@ async function loadSelected() {
 }
 
 async function doCancel({kcrwdm, kcmc, _xklxdm, jxbdm, jxbmc}) {
-    if (grabRunning || grabPausedByAuth) return alert('请先停止选课任务');
+    if (grabRunning) return alert('请先停止选课任务');
     if (!confirm('确定退选「' + kcmc + ' · ' + (jxbmc || kcrwdm) + '」?')) return;
     try {
         const d = await apiCancelCourse(kcrwdm, kcmc, _xklxdm, jxbdm);
@@ -458,6 +454,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     readDelay('f-cycle-delay', savedCycle);
     const savedSkip = localStorage.getItem('grab_skip_conflict');
     if (savedSkip !== null) document.getElementById('f-skip-conflict').checked = savedSkip === '1';
+
+    await refreshTask();
+    setInterval(refreshTask, 1200);
 
     // 检查登录状态
     try {

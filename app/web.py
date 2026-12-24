@@ -4,7 +4,8 @@ from flask import send_from_directory, current_app, Blueprint, render_template, 
 
 from .client import CourseClient, BASE_URL
 from . import storage
-from . import session_manager
+from . import session_manager, tasks
+from .pagination import pages, POOLS
 
 api = Blueprint('api', __name__)
 
@@ -189,45 +190,11 @@ def get_config():
 
 # ==================== 课程查询 ====================
 
-def _pages(client, pools, query, size, key=None):
-    rows, seen = [], set()
-
-    def failure(code, message):
-        if code == -401:
-            session_manager.note_failure(client)
-        return jsonify(code=code, message=message, rows=rows, total=len(rows),
-                       partial=bool(rows))
-
-    for pool in dict.fromkeys(pools):
-        signatures = set()
-        for page in range(1, 101):
-            result = query(xklxdm=pool, page=page, rows=size)
-            if not isinstance(result, dict):
-                return failure(-502, '分页响应异常')
-            code = result.get('code', 0)
-            if not isinstance(code, int) or code < 0:
-                return failure(code if isinstance(code, int) else -502,
-                               result.get('message') or '查询失败')
-            batch = result.get('rows')
-            if not isinstance(batch, list) or not all(isinstance(r, dict) for r in batch):
-                return failure(-502, '分页数据缺失')
-            signature = tuple(str(r.get('kcrwdm') or r.get('kcptdm') or r.get('kcbh') or r)
-                              for r in batch)
-            if signature in signatures:
-                return failure(-502, '收到重复分页，查询已停止')
-            signatures.add(signature)
-            for row in batch:
-                value = row.get(key) if key else None
-                if value and value in seen:
-                    continue
-                if value:
-                    seen.add(value)
-                rows.append({**row, '_xklxdm': pool})
-            if len(batch) < size:
-                break
-        else:
-            return failure(-502, '超过分页上限，请缩小查询范围')
-    return jsonify(code=0, rows=rows, total=len(rows), session_id=client.session_id)
+def _pages(client, *args):
+    result = pages(client, *args)
+    if result['code'] == -401:
+        session_manager.note_failure(client)
+    return jsonify(result)
 
 
 @api.route('/api/courses/query', methods=['POST'])
@@ -277,12 +244,13 @@ def get_selected():
     if not client:
         return jsonify({'code': -401, 'message': '未登录', 'rows': []})
 
-    return _pages(client, ['02', '06', '07', '08'], client.query_yxkc, 50, 'kcrwdm')
+    return _pages(client, POOLS, client.query_yxkc, 50, 'kcrwdm')
 
 
 # ==================== 选课 / 退选 ====================
 
 @api.route('/api/courses/add', methods=['POST'])
+@tasks.when_idle
 def add_course():
     data = request.json or {}
     xklxdm = data.get('xklxdm') or storage.get_xklxdm()
@@ -307,6 +275,7 @@ def add_course():
 
 
 @api.route('/api/courses/cancel', methods=['POST'])
+@tasks.when_idle
 def cancel_course():
     data = request.json or {}
     xklxdm = data.get('xklxdm') or storage.get_xklxdm()
@@ -333,27 +302,44 @@ def cancel_course():
 
 @api.route('/api/grab_list', methods=['GET'])
 def get_grab_list():
-    return jsonify({'code': 0, 'data': storage.get_grab_list()})
+    return jsonify({'code': 0, 'data': tasks.clean_items(storage.get_grab_list())})
 
 
 @api.route('/api/grab_list', methods=['POST'])
+@tasks.when_idle
 def save_grab_list():
     data = request.json or {}
     items = data.get('items', [])
-    # 清理：只保留必要字段
-    cleaned = []
-    for item in items:
-        cleaned.append({
-            'kcrwdm': item.get('kcrwdm', ''),
-            'kcmc': item.get('kcmc', ''),
-            'jxbmc': item.get('jxbmc', ''),
-            'teaxms': item.get('teaxms', ''),
-            'pkrs': item.get('pkrs', 0),
-            'jxbrs': item.get('jxbrs', 0),
-            'xqjc': item.get('xqjc', ''),
-            'xklxdm': item.get('xklxdm', ''),
-            'kcptdm': item.get('kcptdm', ''),
-            'group': str(item.get('group') or '').strip()[:24],
-        })
+    cleaned = tasks.clean_items(items)
     storage.save_grab_list(cleaned)
     return jsonify({'code': 0, 'message': f'已保存 {len(cleaned)} 门课程'})
+
+
+@api.get('/api/task')
+def task_status():
+    response = jsonify(tasks.manager.snapshot(request.args.get('since')))
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@api.post('/api/task/start')
+def task_start():
+    try:
+        payload = request.json
+        if not isinstance(payload, dict) or not isinstance(payload.get('items'), list) or not all(
+                isinstance(item, dict) for item in payload['items']):
+            raise ValueError('任务格式错误')
+        payload['items'] = tasks.clean_items(payload['items'])
+        return jsonify(tasks.manager.start(payload, _make_client()))
+    except ValueError as exc:
+        return jsonify(code=-1, message=str(exc)), 400
+    except tasks.Busy as exc:
+        return jsonify(code=-409, message=str(exc)), 409
+
+
+@api.post('/api/task/stop')
+def task_stop():
+    try:
+        return jsonify(tasks.manager.stop((request.json or {}).get('id')))
+    except tasks.Busy as exc:
+        return jsonify(code=-409, message=str(exc)), 409

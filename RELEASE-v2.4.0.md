@@ -1,6 +1,10 @@
-# v2.4.0 · 任务管理与单文件启动
+## 下载
 
-**Windows 用户下载下方 Assets 中的 [NENU.v2.4.0.exe](https://github.com/Asukayanamii/nenu-course-assistant/releases/download/v2.4.0/NENU.v2.4.0.exe)**，放入独立可写文件夹后双击，无需安装 Python。浏览器自动打开本机页面，若未打开请访问控制台显示的地址。关闭控制台即可退出。请勿分享同目录的 data 文件夹。
+- [NENU抢课系统v2.4.0.exe](https://github.com/Asukayanamii/nenu-course-assistant/releases/download/v2.4.0/NENU.v2.4.0.exe)（Windows，点击直接下载）
+
+下载后放入独立可写文件夹后双击，无需安装 Python。浏览器自动打开本机页面，若未打开请访问控制台显示的地址。关闭控制台即可退出。请勿分享同目录的 data 文件夹。
+
+## v2.4.0 · 任务管理与单文件启动
 
 - 候选组按列表顺序执行。启动前检查已选课程，组内选上一门即跳过其余候选。
 - 支持未来 24 小时内的单次定时启动。需保持页面和电脑运行，错过时间超过 60 秒不补发。

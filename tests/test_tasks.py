@@ -1,0 +1,234 @@
+import threading
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock, patch
+
+from flask import Flask
+
+from app import tasks, web
+
+OLD = dict(kcmc='原课', kcrwdm='old', jxbdm='class', _xklxdm='02', session_id='s')
+NEW = dict(kcmc='目标', kcrwdm='new', xklxdm='08', kcptdm='p', jxbrs=1, pkrs=2)
+CONFLICT = dict(code=-2, message='与 您的《原课》上课时间有冲突')
+OK = dict(code=0)
+
+
+class Tasks(unittest.TestCase):
+    def setUp(self):
+        self.client = Mock(session_id='s')
+        self.client.cancel_course.return_value = OK
+        self.client.add_course.return_value = OK
+        self.client.query_kxkc.return_value = dict(rows=[NEW])
+        self.client.query_yxkc.return_value = dict(rows=[])
+        self.items = [NEW]
+        self.manager = tasks.TaskManager()
+        for p in [patch.object(tasks.storage, 'get_grab_list', side_effect=lambda: self.items),
+                  patch.object(tasks.session_manager, 'get_client', return_value=self.client),
+                  patch.object(tasks, 'manager', self.manager)]:
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.cleanup_worker)
+        self.app = Flask(__name__)
+        self.app.register_blueprint(web.api)
+
+    def cleanup_worker(self):
+        if self.manager.current:
+            self.manager.current.stop()
+            self.manager.current.worker.join(2)
+            self.assertFalse(self.manager.current.worker.is_alive())
+
+    def task(self, **options):
+        data = dict(items=tasks.clean_items(self.items), pairs={'new':OLD}, skip=False)
+        data.update(options)
+        return tasks.Task(data, self.client)
+
+    def run_now(self, **options):
+        t = self.task(**options)
+        t.wait = lambda seconds: t.checkpoint()
+        t.run()
+        return t.snapshot()
+
+    def replacement(self, later=None):
+        self.client.add_course.side_effect = [CONFLICT, dict(code=-1), OK]
+        selected = iter([[OLD], later or []])
+        self.client.query_yxkc.side_effect = lambda xklxdm, **kw: dict(
+            rows=next(selected) if xklxdm == '02' else [])
+
+    def test_restore_once(self):
+        self.replacement()
+        status = self.run_now()
+        self.assertIn('已补回', status['progress']['new'])
+        self.client.cancel_course.assert_called_once_with('old', 'class', '原课', xklxdm='02')
+        self.assertEqual([c.args[0] for c in self.client.add_course.call_args_list], ['new','new','old'])
+        self.assertEqual(self.client.add_course.call_args.kwargs['xklxdm'], '02')
+
+    def test_no_restore_if_either_selected(self):
+        for selected in [NEW, OLD]:
+            self.client.add_course.reset_mock()
+            self.replacement([selected])
+            self.run_now()
+            self.assertEqual(self.client.add_course.call_count, 2)
+
+    def test_no_repeat_when_restore_fails(self):
+        self.replacement()
+        self.client.add_course.side_effect = [CONFLICT, dict(code=-1), dict(code=-1)]
+        self.assertEqual(self.run_now()['state'], 'failed')
+        self.assertEqual(self.client.add_course.call_count, 3)
+
+    def test_ambiguous_original(self):
+        self.client.add_course.return_value = CONFLICT
+        self.client.query_yxkc.return_value = dict(rows=[OLD, dict(OLD, kcrwdm='other')])
+        self.run_now()
+        self.client.cancel_course.assert_not_called()
+
+    def test_skip_wins(self):
+        self.client.add_course.return_value = CONFLICT
+        self.run_now(skip=True)
+        self.client.add_course.assert_called_once()
+        self.client.query_yxkc.assert_not_called()
+
+    def test_cancel_failure(self):
+        self.replacement()
+        self.client.cancel_course.return_value = dict(code=-1)
+        self.run_now()
+        self.client.add_course.assert_called_once()
+
+    def test_stop_before_cancel(self):
+        self.replacement()
+        t = self.task()
+        self.client.query_kxkc.side_effect = lambda **kw: (t.stop(), dict(rows=[NEW]))[1]
+        t.run()
+        self.client.cancel_course.assert_not_called()
+        self.assertEqual(t.state, 'stopped')
+
+    def test_stop_during_cancel(self):
+        self.replacement()
+        t = self.task()
+        self.client.cancel_course.side_effect = lambda *a, **kw: (t.stop(), OK)[1]
+        t.run()
+        self.client.add_course.assert_called_once()
+        self.assertTrue(any('未确认恢复' in entry['text'] for entry in t.logs))
+
+    def test_unknown_result_never_replayed(self):
+        for code in [-401, -429, -502, -503, -409, None]:
+            self.client.add_course.reset_mock()
+            self.replacement()
+            self.client.add_course.side_effect = [CONFLICT, dict(code=code)]
+            self.assertEqual(self.run_now()['state'], 'failed')
+            self.assertEqual(self.client.add_course.call_count, 2)
+
+    def test_group_eliminates_pending_retries(self):
+        self.items = [dict(NEW, kcrwdm=k, group='gg' if k!='d' else '') for k in 'abcd']
+        self.client.add_course.side_effect = [dict(code=-1, message='已满'), OK, OK]
+        status = self.run_now(pairs={})
+        self.assertEqual(status['success'], 2)
+        self.assertEqual(status['progress']['a'], '同组已选')
+        self.assertEqual([c.args[0] for c in self.client.add_course.call_args_list], ['a','b','d'])
+
+    def test_existing_group(self):
+        self.items = [dict(NEW, group='g')]
+        self.client.query_yxkc.return_value = dict(rows=[NEW])
+        self.run_now()
+        self.client.add_course.assert_not_called()
+
+    def test_incomplete_preflight(self):
+        self.items = [dict(NEW, group='g')]
+        self.client.query_yxkc.return_value = dict(code=-429)
+        self.assertEqual(self.run_now()['state'], 'failed')
+        self.client.add_course.assert_not_called()
+
+    def test_maximum_rounds_and_minimum_delay(self):
+        self.client.add_course.return_value = dict(code=-1, message='已满')
+        t = self.task(delay=0, cycle=-5)
+        self.assertEqual((t.delay,t.cycle), (2,5))
+        t.wait = Mock()
+        t.run()
+        self.assertEqual(self.client.add_course.call_count, 10)
+
+    def test_renew_only_pending(self):
+        self.items = [dict(NEW, kcrwdm=k) for k in 'abc']
+        self.client.add_course.side_effect = [OK, dict(code=-401), OK, OK]
+        with patch.object(tasks.session_manager, 'renew', return_value=True):
+            self.run_now(pairs={})
+        self.assertEqual([c.args[0] for c in self.client.add_course.call_args_list], ['a','b','b','c'])
+
+    def test_changed_session(self):
+        t = self.task()
+        tasks.session_manager.get_client.return_value = Mock()
+        t.run()
+        self.assertEqual(t.state, 'failed')
+        self.client.add_course.assert_not_called()
+
+    def test_schedule_expired(self):
+        t = self.task(startAt=int(time.time()*1000)+1000)
+        with patch.object(tasks.time, 'time', return_value=time.time()+90):
+            t.run()
+        self.assertEqual(t.state, 'failed')
+        self.client.add_course.assert_not_called()
+
+    def test_schedule_runs_once(self):
+        t = self.task(startAt=int(time.time()*1000)+1000)
+        with patch.object(tasks.time, 'time', return_value=time.time()+2):
+            t.run()
+        self.client.add_course.assert_called_once()
+
+    def test_two_tabs_and_stale_stop(self):
+        payload = dict(items=self.items, startAt=int(time.time()*1000)+60000)
+        def launch(_):
+            return self.app.test_client().post('/api/task/start', json=payload).status_code
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(pool.map(launch, range(2))), [200,409])
+        tab = self.app.test_client()
+        state = tab.get('/api/task').json
+        self.assertEqual(state['state'], 'waiting')
+        self.assertTrue(tab.get('/api/task?since='+state['version']).json['unchanged'])
+        for path in ['task/stop','courses/add','courses/cancel','grab_list']:
+            self.assertEqual(tab.post('/api/'+path, json={'id':'old'}).status_code,409)
+        self.assertEqual(tab.post('/api/task/stop', json={'id':state['id']}).status_code,200)
+        self.manager.current.worker.join(1)
+        self.assertEqual(tab.get('/api/task').json['state'], 'stopped')
+        self.client.add_course.assert_not_called()
+
+    def test_status_and_stop_not_blocked_by_write(self):
+        entered, release = threading.Event(), threading.Event()
+        def slow(*a, **kw):
+            entered.set()
+            release.wait(3)
+            return OK
+        self.items = [NEW,dict(NEW,kcrwdm='b')]
+        self.client.add_course.side_effect = slow
+        self.manager.start({'items':tasks.clean_items(self.items)}, self.client)
+        try:
+            self.assertTrue(entered.wait(1))
+            status = self.manager.snapshot()
+            self.assertEqual(self.manager.stop(status['id'])['state'], 'stopping')
+        finally:
+            release.set()
+        self.manager.current.worker.join(1)
+        self.client.add_course.assert_called_once()
+        self.assertEqual(self.manager.snapshot()['state'], 'stopped')
+
+    def test_stale_list_and_invalid_authorization(self):
+        for params in [dict(items=[]),dict(pairs={'new':dict(OLD,session_id='wrong')}),
+                       dict(pairs={'new':dict(OLD,kcrwdm='new')}),dict(startAt=-1)]:
+            with self.assertRaises(ValueError):
+                self.task(**params)
+
+    def test_completed_task_rejects_duplicate_start_from_stale_tab(self):
+        payload = dict(items=tasks.clean_items(self.items))
+        first = self.manager.start(payload, self.client)
+        self.manager.current.worker.join(1)
+        with self.assertRaises(tasks.Busy):
+            self.manager.start(payload, self.client)
+        self.client.add_course.assert_called_once()
+        second = self.manager.start(dict(payload, previous=first['id']), self.client)
+        self.assertNotEqual(first['id'], second['id'])
+
+    def test_log_limit_and_no_replay(self):
+        t = self.task()
+        for i in range(501):
+            t.log(str(i))
+        self.assertEqual(len(t.snapshot()['logs']), 500)
+        self.assertNotIn('pairs', t.snapshot())
+        self.assertEqual(tasks.TaskManager().snapshot()['state'], 'idle')
