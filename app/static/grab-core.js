@@ -390,7 +390,7 @@ function applyTask(task) {
     }
     for (const log of task.logs) {
         if (log.n <= lastLog) continue;
-        addLog(log.level, log.text, log.time);
+        addLog(log.level, log.text, log.time, log.summary);
         lastLog = log.n;
     }
     controls(taskTitle(task));

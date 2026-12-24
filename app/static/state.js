@@ -17,7 +17,7 @@ function now() {
     return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')+':'+String(d.getSeconds()).padStart(2,'0');
 }
 
-function addLog(type, msg, timestamp = now()) {
+function addLog(type, msg, timestamp = now(), summary = null) {
     const el = document.getElementById('status-log');
     const cls = {ok:'ok',fail:'fail',info:'info',warn:'warn'};
     const row = document.createElement('div');
@@ -26,12 +26,24 @@ function addLog(type, msg, timestamp = now()) {
     time.textContent = '[' + timestamp + '] ';
     const message = document.createElement('span');
     message.className = cls[type] || 'info';
-    message.textContent = msg;
-    row.append(time, message);
+    message.textContent = summary || msg;
+    if (summary && summary !== msg) {
+        const details = document.createElement('details');
+        const heading = document.createElement('summary');
+        heading.append(time, message);
+        const detail = document.createElement('div');
+        detail.className = 'log-detail';
+        detail.textContent = msg;
+        details.append(heading, detail);
+        row.append(details);
+    } else {
+        row.append(time, message);
+    }
+    const follow = el.scrollHeight - el.clientHeight - el.scrollTop < 24;
     el.append(row);
     document.getElementById('export-log').disabled = false;
     while (el.childElementCount > 500) el.firstElementChild.remove();
-    el.scrollTop = el.scrollHeight;
+    if (follow && !el.querySelector('details[open]')) el.scrollTop = el.scrollHeight;
 }
 
 function showTmpMsg(msg) {
@@ -45,7 +57,10 @@ function showTmpMsg(msg) {
 function exportTaskLog() {
     const rows = document.querySelectorAll('#status-log > div');
     if (!rows.length) return;
-    const text = Array.from(rows, row => row.textContent).join('\r\n');
+    const text = Array.from(rows, row => {
+        const detail = row.querySelector('.log-detail');
+        return detail ? row.querySelector('.t').textContent + detail.textContent : row.textContent;
+    }).join('\r\n');
     const url = URL.createObjectURL(new Blob(['\uFEFF', text], {type:'text/plain;charset=utf-8'}));
     const link = document.createElement('a');
     link.href = url;

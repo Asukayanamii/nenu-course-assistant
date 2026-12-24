@@ -118,6 +118,46 @@ class Tasks(unittest.TestCase):
             self.assertEqual(self.run_now()['state'], 'failed')
             self.assertEqual(self.client.add_course.call_count, 2)
 
+    def test_compact_log_keeps_attempt_numbers_and_full_class_details(self):
+        self.items = [dict(NEW, kcmc='体育4', kcrwdm=key, jxbmc='健康体能班',
+                           teaxms='模拟教师') for key in ['class-a', 'class-b']]
+        message = '《体育4》 与 您的《人工智能导论》上课时间有冲突'
+        conflict = dict(code=-1, message=message)
+        self.client.add_course.side_effect = [conflict, conflict, OK, OK]
+        logs = self.run_now(pairs={})['logs']
+        self.assertEqual(logs[0]['summary'], '抢课启动，目标 2 门')
+        self.assertEqual(len(logs), 6)
+        for entry, key in zip(logs[1:3], ['class-a','class-b']):
+            self.assertEqual(entry['summary'], '第 1 次尝试 [体育4] (冲突中): ' + message)
+            self.assertEqual(entry['level'], 'info')
+            self.assertIn(key, entry['text'])
+            self.assertIn('模拟教师', entry['text'])
+            self.assertIn('code=-1', entry['text'])
+        self.assertEqual(logs[3]['summary'], '选课成功: 体育4')
+        self.assertEqual(logs[-1]['text'], '全部完成！成功 2门')
+
+    def test_compact_retry_and_stop(self):
+        t = self.task(pairs={})
+        self.client.add_course.side_effect = [dict(code=-2, message='请确认'), CONFLICT]
+        t.wait = lambda seconds: t.stop() if t.round == 2 else None
+        t.run()
+        logs = t.snapshot()['logs']
+        self.assertEqual(logs[1]['summary'], '第 1 次尝试 [目标]: 请确认')
+        self.assertIn('第 2 次尝试 [目标] (冲突中)', logs[2]['summary'])
+        self.assertEqual(logs[-2]['summary'], '正在停止...')
+        self.assertEqual(logs[-1]['text'], '已停止，成功 0/1门')
+
+    def test_skip_has_one_red_row_and_long_message_is_bounded(self):
+        message = '与 您的《原课》上课时间有冲突' + '长' * 150
+        self.client.add_course.return_value = dict(code=-1, message=message)
+        logs = self.run_now(skip=True)['logs']
+        self.assertEqual(len(logs), 3)
+        self.assertEqual(logs[1]['level'], 'fail')
+        self.assertTrue(logs[1]['summary'].startswith('跳过 [目标]: '))
+        self.assertTrue(logs[1]['summary'].endswith('…'))
+        self.assertIn(message, logs[1]['text'])
+        self.assertIn('因时间冲突跳过 1门', logs[-1]['text'])
+
     def test_diagnostics_distinguish_code_from_time_conflict(self):
         self.client.add_course.side_effect = [dict(code=-2,message='需要本人确认'), CONFLICT, OK]
         status = self.run_now(pairs={})
