@@ -20,18 +20,18 @@ class BrowserController:
             return 'stopping'
         return 'running' if worker.ready.is_set() and not worker.error else 'starting'
 
-    def start(self, headless, timeout):
+    def start(self, headless, timeout, *, restart=False, fresh=False):
         with self._lifecycle:
             worker = self.worker
             phase = self.phase(worker)
             if phase == 'stopping':
                 return False, '浏览器仍在关闭，请稍后再试'
-            if phase != 'closed' and worker.headless != headless:
+            if phase != 'closed' and (restart or worker.headless != headless):
                 if not self._stop(worker, 10):
                     return False, '旧浏览器尚未退出，请稍后再试'
                 worker = None
             if not worker or phase == 'closed':
-                worker = self._factory(headless=headless)
+                worker = self._factory(headless=headless, fresh=fresh)
                 self.worker = worker
                 worker.start()
 
@@ -69,6 +69,8 @@ class BrowserController:
         self.worker = None
         return True
 
-    def close(self, timeout):
+    def close(self, timeout, expected=None):
         with self._lifecycle:
+            if expected is not None and self.worker is not expected:
+                return False
             return self.worker is None or self._stop(self.worker, timeout)

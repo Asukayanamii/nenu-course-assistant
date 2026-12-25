@@ -244,11 +244,11 @@ class CourseClient:
         return r.get('code', -1) >= 0
 
     # ----- 配置 -----
-    def load_config(self, xklxdm=None):
+    def load_config(self, xklxdm=None, *, auto_renew=True):
         _x = xklxdm or self.xklxdm
-        r = self._api_post(f'/new/student/xsxk/xklx/{_x}/config', {}, xklxdm=_x)
+        r = self._api_post(f'/new/student/xsxk/xklx/{_x}/config', {}, xklxdm=_x, auto_renew=auto_renew)
         if r.get('code', -1) >= 0:
-            self.config = r['data']
+            self.config = r.get('data') or {}
         return r
 
     def load_combo(self, guid):

@@ -79,18 +79,22 @@ function renderSessionStatus(s) {
     renderBrowserStatus(s);
 }
 
+let browserPending = false;
 function renderBrowserStatus(s) {
     const box = document.getElementById('browser-box');
     if (!box) return;
     const b = (s && s.browser) || {};
+    for (const id of ['open', 'fresh', 'course', 'refresh', 'close']) {
+        const button = document.getElementById('btn-browser-' + id);
+        if (button) button.disabled = browserPending || !b.available ||
+            (id === 'course' && (!b.running || Boolean(b.headless)));
+    }
     if (!b.available) {
         box.innerHTML = '<span class="text-red">' + esc(b.reason || '内置浏览器不可用') + '</span>';
         const btnOpen = document.getElementById('btn-browser-open');
         if (btnOpen) btnOpen.disabled = true;
         return;
     }
-    const btnOpen = document.getElementById('btn-browser-open');
-    if (btnOpen) btnOpen.disabled = false;
     const parts = [];
     if (b.running) {
         parts.push('<span class="badge-status badge-success">浏览器运行中</span>');
@@ -105,6 +109,7 @@ function renderBrowserStatus(s) {
     } else {
         parts.push('<span class="text-muted">未启动</span>');
     }
+    if (b.message) parts.push('<span class="text-orange">' + esc(b.message) + '</span>');
     box.innerHTML = parts.join(' ');
     const btnClose = document.getElementById('btn-browser-close');
     if (btnClose) btnClose.style.display = b.running ? '' : 'none';
@@ -158,35 +163,38 @@ async function toggleAutoCloseBrowser(el) {
     }
 }
 
-async function openBrowserLogin() {
-    const btn = document.getElementById('btn-browser-open');
-    if (btn) btn.disabled = true;
+async function openBrowserLogin(fresh = false) {
+    if (browserPending) return;
+    browserPending = true;
     showMsg('cookie-result', '正在启动浏览器（首次启动稍慢）...', 'info');
     try {
-        const r = await apiBrowserOpen();
+        const r = await apiBrowserOpen(fresh);
         showMsg('cookie-result',
-            r.code === 0 ? '浏览器已打开，请在其中登录（勾选「7天免登录」），登录成功后本页面会自动同步'
+            r.code === 0 ? '请完成登录。若仍未同步，请点击「进入选课页并同步」'
                          : '启动失败：' + (r.message || ''),
             r.code === 0 ? 'ok' : 'err');
         renderSessionStatus(r);
     } catch (e) {
         showMsg('cookie-result', '启动失败：' + e.message, 'err');
     } finally {
-        if (btn) btn.disabled = false;
+        browserPending = false;
+        await refreshSessionStatus();
     }
 }
 
-async function refreshBrowserSession() {
+async function refreshBrowserSession(course = false) {
+    if (browserPending) return;
+    browserPending = true;
     showMsg('cookie-result', '正在让浏览器重新建立会话...', 'info');
     try {
-        const r = await apiBrowserRefresh();
+        const r = await apiBrowserRefresh(course);
         showMsg('cookie-result', r.message, r.code === 0 ? 'ok' : 'err');
         renderSessionStatus(r);
-        if (r.code === 0) {
-            setLoginStatus(true, null, r.session_id);
-        }
     } catch (e) {
         showMsg('cookie-result', '刷新失败：' + e.message, 'err');
+    } finally {
+        browserPending = false;
+        await refreshSessionStatus();
     }
 }
 

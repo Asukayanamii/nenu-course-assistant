@@ -110,7 +110,7 @@ def browser_status():
 @api.route('/api/browser/open', methods=['POST'])
 def browser_open():
     """打开可见的登录窗口（首次需在此登录，之后由浏览器自动维持登录态）"""
-    ok, msg = session_manager.open_browser_login()
+    ok, msg = session_manager.open_browser_login(fresh=request.args.get('fresh') == '1')
     return jsonify({'code': 0 if ok else -1,
                     'message': msg or ('已打开登录窗口，请完成登录' if ok else '打开失败'),
                     **session_manager.status()})
@@ -126,7 +126,7 @@ def browser_close():
 @api.route('/api/browser/refresh', methods=['POST'])
 def browser_refresh():
     """让浏览器重新走一遍免密登录，换出新会话"""
-    ok, msg = session_manager.browser_refresh()
+    ok, msg = session_manager.browser_refresh(course=request.args.get('course') == '1')
     return jsonify({'code': 0 if ok else -1, 'message': msg, **session_manager.status()})
 
 

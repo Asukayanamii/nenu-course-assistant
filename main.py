@@ -26,7 +26,8 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(me
 def _resume_browser():
     """上次用的是内置浏览器登录，则在后台静默恢复，登录态自动续上"""
     try:
-        if storage.get_settings().get('session_mode') != session_manager.MODE_BROWSER:
+        settings = storage.get_settings()
+        if settings.get('temporary_login') or settings.get('session_mode') != session_manager.MODE_BROWSER:
             return
         ok, msg = session_manager.start_browser(headless=True)
         if ok:
@@ -61,7 +62,7 @@ def find_free_port(start=5000):
     return None
 
 
-APP_VERSION = 'v3.0.9'
+APP_VERSION = 'v3.0.10'
 
 
 if __name__ == '__main__':

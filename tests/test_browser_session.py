@@ -72,8 +72,8 @@ class BrowserTests(unittest.TestCase):
         worker._ctx = Mock(pages=[Mock()])
         jar = [dict(name='test', value='private', domain='local')]
         with patch.object(browser, '_harvest', return_value=jar), patch.object(
-            browser, '_probe', side_effect=[False, True]
-        ), patch.object(browser, '_adopt') as adopt, patch.dict(browser._state):
+            browser, '_probe', side_effect=[([], '未登录'), (jar, '')]
+        ), patch.object(browser, '_adopt', return_value=True) as adopt, patch.dict(browser._state):
             ok, reason = worker._refresh()
             self.assertIs(ok, False)
             self.assertNotIn('private', reason)
@@ -82,3 +82,25 @@ class BrowserTests(unittest.TestCase):
             adopt.assert_called_once_with(jar)
             worker._ctx.pages[0].goto.side_effect = RuntimeError('offline')
             self.assertIs(worker._refresh()[0], False)
+
+    def test_explicit_login_replaces_visible_window(self):
+        self.assertTrue(browser.open_login()[0])
+        old = browser._controller.worker
+        self.assertTrue(browser.open_login(fresh=True)[0])
+        self.assertFalse(old.is_alive())
+        self.assertTrue(browser._controller.worker.fresh)
+        self.assertFalse(browser.close(expected=old))
+        self.assertTrue(browser.status()['running'])
+
+    def test_failed_handoff_retried_for_unchanged_browser_data(self):
+        worker = browser._BrowserWorker()
+        jar = [dict(name='session', value='old', domain='local')]
+        verified = [dict(jar[0], value='new')]
+        with patch.object(browser, '_probe', return_value=(verified, '')), patch.object(
+            browser, '_adopt', side_effect=[False, True]
+        ) as adopt, patch.dict(browser._state):
+            self.assertFalse(worker._verify(jar, force=False)[0])
+            self.assertFalse(browser.status()['logged_in'])
+            self.assertTrue(worker._verify(jar, force=False)[0])
+            adopt.assert_called_with(verified)
+            self.assertTrue(browser.status()['logged_in'])

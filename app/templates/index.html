@@ -199,11 +199,13 @@ table tr:hover td { background: #fafbfc; }
         <h3>登录 <span class="badge">推荐</span></h3>
         <p class="text-muted" style="line-height:1.8;margin-bottom:12px">
             点击下方按钮打开专用登录窗口，在其中登录一次（<strong>勾选「7天免登录」</strong>）即可。<br>
-            登录态由该窗口自动维持，<strong>可尝试自动续期</strong>，失效后可能需要重新登录。
+            会话失效时，点击「独立窗口重新登录」。完成认证后若仍未同步，点击「进入选课页并同步」。
         </p>
         <div class="toolbar">
             <button class="btn btn-primary" id="btn-browser-open" onclick="openBrowserLogin()">打开登录窗口</button>
-            <button class="btn btn-outline" onclick="refreshBrowserSession()">重新建立会话</button>
+            <button class="btn btn-outline" id="btn-browser-fresh" onclick="openBrowserLogin(true)">独立窗口重新登录</button>
+            <button class="btn btn-outline" id="btn-browser-course" onclick="refreshBrowserSession(true)">进入选课页并同步</button>
+            <button class="btn btn-outline" id="btn-browser-refresh" onclick="refreshBrowserSession()">重新建立会话</button>
             <button class="btn btn-outline" id="btn-browser-close" style="display:none" onclick="closeBrowser()">关闭浏览器</button>
             <div class="toggle-wrap" style="margin-left:8px">
                 <label class="toggle toggle-sm">
