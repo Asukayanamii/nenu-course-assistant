@@ -12,6 +12,9 @@ Playwright 对象不能跨线程使用，故浏览器运行在专用线程中，
 import logging
 import os
 import queue
+import shutil
+import stat
+from pathlib import Path
 import threading
 import tempfile
 import time
@@ -80,6 +83,27 @@ def profile_dir():
     path = os.path.join(storage.DATA_DIR, PROFILE_DIR_NAME)
     os.makedirs(path, exist_ok=True)
     return path
+
+
+def clear_profile():
+    """仅在工作线程退出后删除程序自己的固定配置目录，拒绝目录链接。"""
+    from . import storage
+    with _lock:
+        _state.update(open=False, logged_in=False, message='', channel='', opened_at=0, last_ok_at=0)
+    root = Path(storage.DATA_DIR).absolute()
+    profile = root / PROFILE_DIR_NAME
+    for path in (root, profile):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(info.st_mode) or (
+            getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise OSError('浏览器配置路径异常')
+    if profile.resolve(strict=True).parent != root.resolve(strict=True):
+        raise OSError('浏览器配置目录越界')
+    shutil.rmtree(profile)
 
 
 def set_login_handler(fn):

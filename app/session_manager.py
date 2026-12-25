@@ -27,6 +27,7 @@ MODE_MANUAL = 'manual'
 
 _lock = threading.RLock()
 _persist_lock = threading.Lock()
+_login_lock = threading.RLock()
 _client = None
 _saved_snapshot = None
 _last_persist = 0
@@ -86,6 +87,33 @@ def invalidate():
         _client = None
         _state['logged_in'] = False
         _state['last_error'] = ''
+
+
+def clear_login():
+    """先停止浏览器接管，再与在途持久化互斥，防止旧会话重新写回。"""
+    global _client, _saved_snapshot, _last_persist, _browser_close_pending
+    with _login_lock:
+        if not browser_session.close():
+            return False, '内置浏览器仍在关闭，请稍后重试清除'
+        try:
+            with _persist_lock, _lock:
+                storage.clear_login()
+                _client = _saved_snapshot = _browser_close_pending = None
+                _last_persist = 0
+                _state.update(mode='', logged_in=False, last_ok_at=0, last_renew_at=0, last_error='')
+        except OSError:
+            return False, '登录数据未清除，请检查数据目录写入权限后重试'
+        try:
+            browser_session.clear_profile()
+        except OSError:
+            return False, '会话已清空，但专用浏览器目录未清除。请关闭其他程序实例并检查目录权限后重试'
+        return True, '已清除本机登录数据。请点击「打开登录窗口」重新登录'
+
+
+def save_current_config(client, config):
+    with _lock:
+        if client is _client:
+            storage.save_config(config)
 
 
 def _save_mode(mode):
@@ -176,16 +204,22 @@ def _auto_close_browser(worker, client):
 
 def start_browser(headless=True):
     """启动内置浏览器（幂等）。会话接管回调在此确保已注册，避免调用顺序影响"""
-    browser_session.set_login_handler(_on_browser_login)
-    return browser_session.start(headless=headless)
+    with _login_lock:
+        if headless:
+            settings = storage.get_settings()
+            if settings.get('session_mode') != MODE_BROWSER or settings.get('temporary_login'):
+                return False, '没有待恢复的浏览器会话'
+        browser_session.set_login_handler(_on_browser_login)
+        return browser_session.start(headless=headless)
 
 
 def open_browser_login(fresh=False):
-    browser_session.set_login_handler(_on_browser_login)
-    with _lock:
-        expired = bool(_state['last_error']) and not _state['logged_in']
-    return browser_session.open_login(
-        fresh=fresh or expired or storage.get_settings().get('temporary_login', False))
+    with _login_lock:
+        browser_session.set_login_handler(_on_browser_login)
+        with _lock:
+            expired = bool(_state['last_error']) and not _state['logged_in']
+        return browser_session.open_login(
+            fresh=fresh or expired or storage.get_settings().get('temporary_login', False))
 
 
 def close_browser():

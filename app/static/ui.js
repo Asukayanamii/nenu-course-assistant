@@ -41,6 +41,36 @@ async function setCookie() {
     }
 }
 
+async function clearLogin() {
+    const result = document.getElementById('clear-login-result');
+    const button = document.getElementById('btn-clear-login');
+    if (browserPending || grabRunning || commandPending) {
+        return showTmpMsg('请先停止任务并等待当前操作完成');
+    }
+    if (!confirm('清除本机登录数据？\n将关闭内置浏览器，删除本程序专用浏览器配置、Cookie 和登录缓存。\n保留已保存的课程列表和间隔设置，不影响日常浏览器。清除后需要重新登录。')) return;
+    button.disabled = browserPending = true;
+    result.hidden = false;
+    result.className = 'text-muted';
+    result.textContent = '正在关闭内置浏览器并清除登录数据…';
+    try {
+        const response = await apiClearLogin();
+        result.textContent = response.message;
+        result.className = response.code === 0 ? 'text-green' : 'text-red';
+        if (response.code === 0) {
+            document.getElementById('cookie-inp').value = '';
+            document.getElementById('cookie-result').textContent = '';
+            loginConfig = null;
+            setLoginStatus(false);
+        }
+    } catch (e) {
+        result.className = 'text-red';
+        result.textContent = '无法确认清除结果，请检查程序连接后重试';
+    } finally {
+        button.disabled = browserPending = false;
+        await refreshSessionStatus();
+    }
+}
+
 // ---------- Session Auto-Renew ----------
 
 function fmtClock(ts) {
@@ -229,6 +259,7 @@ async function renewSession() {
 }
 
 function setLoginStatus(ok, cfg, sessionId = null) {
+    if (ok) document.getElementById('clear-login-result').hidden = true;
     if (cfg) loginConfig = cfg;
     loginState = !!ok;
     syncPreviews(sessionId, true);

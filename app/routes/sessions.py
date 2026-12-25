@@ -1,6 +1,6 @@
 from flask import Blueprint, jsonify, request
 
-from .. import session_manager, storage
+from .. import session_manager, storage, tasks
 from ..client import CourseClient
 
 api = Blueprint('sessions', __name__)
@@ -20,6 +20,7 @@ def _diagnose_failure(cookie_dict, result):
 
 
 @api.route('/api/cookies/set', methods=['POST'])
+@tasks.when_idle
 def set_cookies():
     data = request.json or {}
     raw = data.get('cookies', '').strip()
@@ -77,11 +78,13 @@ def check_login():
 
 
 @api.route('/api/cookies/clear', methods=['POST'])
+@tasks.when_idle
 def clear_cookies():
-    storage.save_cookie_jar([])
-    storage.save_config({})
-    session_manager.invalidate()
-    return jsonify({'code': 0, 'message': '已清除'})
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get('confirm') is not True:
+        return jsonify(code=-1, message='请确认清除本机登录数据'), 400
+    ok, message = session_manager.clear_login()
+    return jsonify(code=0 if ok else -1, message=message), 200 if ok else 409
 
 
 # ==================== 会话自动续期 ====================

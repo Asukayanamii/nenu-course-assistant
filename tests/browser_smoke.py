@@ -223,6 +223,18 @@ def interact(url, writes, dialogs, errors, entered, release):
         other.locator('#list-warning', has_text='列表版本已变化').wait_for()
         assert storage.get_grab_list()
         other.close()
+        page.click('#nav-login')
+        page.fill('#cookie-inp', 'dummy')
+        saved = storage.grab_list_snapshot()
+        page.once('dialog', lambda d: d.dismiss())
+        page.click('#btn-clear-login')
+        assert page.input_value('#cookie-inp') == 'dummy'
+        page.once('dialog', lambda d: d.accept())
+        with page.expect_response('**/api/cookies/clear') as cleared:
+            page.click('#btn-clear-login')
+        assert cleared.value.json()['code'] == 0
+        page.wait_for_function("document.getElementById('cookie-inp').value === ''")
+        assert storage.grab_list_snapshot() == saved
         assert not errors, errors
         print('PASS: Flask + Edge, scheduled reload, stop, close page, restore, reopen, export')
         browser.close()

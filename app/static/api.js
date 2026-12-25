@@ -13,6 +13,14 @@ async function apiSetCookie(cookieStr) {
     return await r.json();
 }
 
+async function apiClearLogin() {
+    const r = await fetch('/api/cookies/clear', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({confirm: true})
+    });
+    return await r.json();
+}
+
 async function apiCheckLogin() {
     const r = await fetch('/api/cookies/check');
     return await r.json();
