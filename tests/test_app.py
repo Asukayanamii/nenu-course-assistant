@@ -91,6 +91,20 @@ class LocalTests(Offline):
         self.assertIn('请求超时', timeout)
         self.assertNotIn('secret', html + timeout)
 
+    def test_write_timeouts_and_no_replay(self):
+        client = CourseClient()
+        for action, seconds in [
+            (lambda: client.add_course('test'), 60),
+            (lambda: client.add_course('test', hlct=1), 60),
+            (lambda: client.cancel_course('test'), 60),
+            (client.query_yxkc, 15),
+            (client.load_config, 15),
+        ]:
+            client.session.request = Mock(side_effect=requests.Timeout())
+            self.assertEqual(action()['code'], -503)
+            client.session.request.assert_called_once()
+            self.assertEqual(client.session.request.call_args.kwargs['timeout'], seconds)
+
     def test_rate_and_timeout(self):
         c = CourseClient()
         c.session.request = Mock(side_effect=[Mock(status_code=429), requests.Timeout()])

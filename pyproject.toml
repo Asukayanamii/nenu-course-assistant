@@ -1,6 +1,6 @@
 [project]
 name = "nenu-course-assistant"
-version = "3.0.11"
+version = "3.0.12"
 description = "非商业学习与交流项目，演示课程查询、会话管理与任务状态处理"
 license = {file = "LICENSE"}
 readme = "README.md"

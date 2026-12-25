@@ -16,6 +16,8 @@ from .storage import (
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_TIMEOUT = 15
+COURSE_WRITE_TIMEOUT = 60
 BASE_URL = 'https://bkjx.nenu.edu.cn'
 AUTHSERVER_URL = 'https://authserver.nenu.edu.cn'
 COMMON_XKLXDM = ['08', '09', '01', '02', '00']
@@ -122,11 +124,11 @@ class CourseClient:
         text = (resp.text or '')[:4000]
         return any(m in text for m in ('authserver', '统一身份认证', 'pwdEncryptSalt'))
 
-    def _send(self, method, url, auto_renew=True, **kwargs):
+    def _send(self, method, url, auto_renew=True, timeout=DEFAULT_TIMEOUT, **kwargs):
         """发请求并解析 JSON；识别到会话失效时自动续期并重试一次"""
         for attempt in range(2):
             try:
-                resp = self.session.request(method, url, timeout=15, **kwargs)
+                resp = self.session.request(method, url, timeout=timeout, **kwargs)
             except requests.RequestException as exc:
                 cause = '请求超时' if isinstance(exc, requests.Timeout) else '网络异常'
                 return ClientFailure(-503, '网络异常，操作结果未知，请核对官方系统', cause=cause)
@@ -149,11 +151,12 @@ class CourseClient:
                                      resp.status_code, data, '无有效 JSON' if data is None else None)
             return data
 
-    def _api_post(self, path, data=None, referer=None, xklxdm=None, auto_renew=True):
+    def _api_post(self, path, data=None, referer=None, xklxdm=None, auto_renew=True,
+                  timeout=DEFAULT_TIMEOUT):
         _x = xklxdm or self.xklxdm
         url = urljoin(BASE_URL, path)
         headers = {'Referer': referer or f'{BASE_URL}/xsxk.html?xklxdm={_x}'}
-        return self._send('post', url, data=data, headers=headers, auto_renew=auto_renew)
+        return self._send('post', url, data=data, headers=headers, auto_renew=auto_renew, timeout=timeout)
 
     def _api_get(self, path, params=None, referer=None, auto_renew=True):
         url = urljoin(BASE_URL, path)
@@ -284,10 +287,10 @@ class CourseClient:
         _x = xklxdm or self.xklxdm
         return self._api_post(f'/new/student/xsxk/xklx/{_x}/add',
                               {'kcrwdm': kcrwdm, 'kcmc': kcmc, 'qz': qz, 'hlct': hlct},
-                              xklxdm=_x, auto_renew=False)
+                              xklxdm=_x, auto_renew=False, timeout=COURSE_WRITE_TIMEOUT)
 
     def cancel_course(self, kcrwdm, jxbdm='', kcmc='', xklxdm=None):
         _x = xklxdm or self.xklxdm
         return self._api_post(f'/new/student/xsxk/xklx/{_x}/cancel',
                               {'kcrwdm': kcrwdm, 'jxbdm': jxbdm, 'kcmc': kcmc},
-                              xklxdm=_x, auto_renew=False)
+                              xklxdm=_x, auto_renew=False, timeout=COURSE_WRITE_TIMEOUT)
