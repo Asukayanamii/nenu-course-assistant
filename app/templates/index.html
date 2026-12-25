@@ -225,7 +225,9 @@ table tr:hover td { background: #fafbfc; }
             <span id="session-box" class="text-muted">检查中...</span>
             <div class="spacer"></div>
             <button class="btn btn-outline btn-sm" id="btn-renew" onclick="renewSession()">立即续期</button>
+            <button class="btn btn-danger btn-sm" id="btn-clear-login" onclick="clearLogin()">清除登录数据</button>
         </div>
+        <div id="clear-login-result" role="status" style="margin-top:8px" hidden></div>
         <div id="cookie-result" style="margin-top:8px"></div>
     </div>
 

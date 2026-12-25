@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import requests
 from flask import Flask
 
-from app import storage, web, session_manager
+from app import storage, web, session_manager, tasks, browser_session
 from app.client import CourseClient
 from app.diagnostics import describe
 
@@ -227,3 +227,61 @@ class Recovery(Offline):
         ), patch.object(session_manager.browser_session, 'refresh') as refresh:
             self.assertFalse(session_manager.ping())
             refresh.assert_not_called()
+
+
+class ClearLogin(Offline):
+    def setUp(self):
+        super().setUp()
+        self.client = CourseClient()
+        for mock in (patch.object(session_manager, '_client', self.client),
+                     patch.dict(session_manager._state, logged_in=True, mode='browser'),
+                     patch.dict(browser_session._state, message='old'),
+                     patch.object(tasks, 'manager', tasks.TaskManager())):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.profile = self.path.parent / 'browser-profile'
+        self.profile.mkdir()
+        (self.profile / 'Cookies').write_text('dummy')
+        storage.save(dict(cookies={'old':'dummy'}, cookie_jar=[dict(name='old', value='dummy')],
+                          config={'old':True}, grab_list=[dict(kcrwdm='a')], grab_revision=7,
+                          settings=dict(session_mode='browser', temporary_login=True,
+                                        auto_close_browser=False)))
+        app = Flask(__name__)
+        app.register_blueprint(web.api)
+        self.http = app.test_client()
+
+    def clear(self):
+        return self.http.post('/api/cookies/clear', json={'confirm':True})
+
+    def test_clear_preserves_list_and_settings_and_blocks_stale_writes(self):
+        for _ in range(2):
+            self.assertEqual(self.clear().json['code'], 0)
+        session_manager._on_renewed(self.client)
+        session_manager.save_current_config(self.client, {'old': True})
+        session_manager.note_success(self.client)
+        self.assertIsNone(session_manager.get_client())
+        self.assertFalse(session_manager._state['logged_in'])
+        self.assertEqual(browser_session.status()['message'], '')
+        self.assertFalse(self.profile.exists())
+        self.assertEqual(storage.get_settings(), dict(auto_close_browser=False))
+        self.assertEqual(storage.grab_list_snapshot(), ([dict(kcrwdm='a')], 7))
+        self.assertFalse(storage.get_cookie_jar() or storage.get_cookies() or storage.get_config())
+        self.assertFalse(session_manager.start_browser(headless=True)[0])
+
+    def test_requires_confirm_and_idle(self):
+        for data in [{}, dict(confirm=1), dict(confirm=False)]:
+            self.assertEqual(self.http.post('/api/cookies/clear', json=data).status_code, 400)
+        tasks.manager.current = Mock()
+        tasks.manager.current.active.return_value = True
+        self.assertEqual(self.clear().status_code, 409)
+        self.assertTrue(self.profile.exists() and storage.get_cookie_jar())
+
+    def test_close_timeout_and_busy_profile_are_retryable(self):
+        with patch.object(browser_session, 'close', return_value=False):
+            self.assertEqual(self.clear().status_code, 409)
+            self.assertTrue(storage.get_cookie_jar())
+        with patch.object(browser_session.shutil, 'rmtree', side_effect=PermissionError):
+            self.assertEqual(self.clear().status_code, 409)
+            self.assertFalse(storage.get_cookie_jar())
+        self.assertEqual(self.clear().status_code, 200)
+        self.assertFalse(self.profile.exists())

@@ -31,7 +31,7 @@ def get_config():
         return jsonify({'code': -1, 'message': '未登录'})
     result = client.load_config()
     if result.get('code', -1) >= 0:
-        storage.save_config(result['data'])
+        session_manager.save_current_config(client, result.get('data') or {})
     return jsonify(result)
 
 

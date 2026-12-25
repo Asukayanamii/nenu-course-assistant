@@ -64,10 +64,18 @@ def smoke():
             assert http.post('/api/browser/close').json['code'] == 0
             session_manager.invalidate()
             assert http.get('/api/cookies/check').json['logged_in']
+            assert http.post('/api/cookies/clear', json=dict(confirm=True)).json['code'] == 0
+            assert not http.get('/api/cookies/check').json['logged_in']
+            assert http.post('/api/browser/open').json['code'] == 0
+            assert Path(profiles[-1]) == Path(root)/'browser-profile'
+            assert http.post('/api/browser/refresh?course=1').json['logged_in']
+            assert http.post('/api/cookies/clear', json=dict(confirm=True)).json['code'] == 0
+            assert not http.get('/api/session/status').json['has_cookies']
+            assert not browser_session.status()['running']
         finally:
             browser_session.close()
         assert all(not Path(directory).exists() for directory in profiles)
-        print('PASS: expired, failed refresh, clean Edge, course page, rotated session, query, reload')
+        print('PASS: expired, failed refresh, clean Edge, course page, rotated session, query, reload, clear, login, clear running Edge')
 
 
 if __name__ == '__main__':

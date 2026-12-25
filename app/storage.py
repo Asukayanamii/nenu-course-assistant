@@ -171,6 +171,17 @@ def save_cookie_jar(jar):
     _update(cookies=flat, cookie_jar=jar)
 
 
+def clear_login():
+    """登录与课程列表共用一个文件，只替换登录相关字段。"""
+    with _lock:
+        data = load()
+        settings = data.get('settings') or {}
+        for field in ('session_mode', 'temporary_login'):
+            settings.pop(field, None)
+        data.update(cookies={}, cookie_jar=[], config={}, settings=settings)
+        save(data)
+
+
 def get_settings():
     return load().get('settings', {})
 

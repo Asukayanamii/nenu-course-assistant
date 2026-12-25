@@ -367,6 +367,7 @@ config 接口结果 → 主动续期测试 → 续期后的 Cookie 变化。
 |------|------|
 | `GET /api/session/status` | 会话模式、登录状态、票根、浏览器状态 |
 | `POST /api/session/renew` | 手动续期（先试浏览器，再用票根） |
+| `POST /api/cookies/clear` | 请求体需为 `{"confirm":true}`。任务空闲时关闭专用浏览器、重置会话并删除专用配置目录 |
 | `POST /api/browser/open` | 打开可见登录窗口，传入 `?fresh=1` 使用独立临时配置 |
 | `POST /api/browser/refresh` | 让浏览器重建会话 |
 | `POST /api/browser/close` | 关闭浏览器 |
