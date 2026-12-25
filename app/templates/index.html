@@ -417,7 +417,7 @@ table tr:hover td { background: #fafbfc; }
                     <span class="slider"></span>
                 </label>
                 <span class="toggle-label">跳过时间冲突</span>
-                <span class="toggle-hint">收到 -2 会先自动确认一次。开启跳过后仍有冲突则跳过，不退课</span>
+                <span class="toggle-hint" style="white-space:normal">需要确认时，程序会先自动确认一次。开启后，仍有冲突就跳过，不执行自动替换。</span>
             </div>
         </div>
         <div class="form-row" style="margin-bottom:8px">
@@ -430,7 +430,7 @@ table tr:hover td { background: #fafbfc; }
         </div>
         <p class="text-muted" style="margin-bottom:6px">设置时间后点击开始任务。电脑需保持唤醒，超过预定时间 60 秒不再启动。</p>
         <p class="text-muted" style="margin-bottom:10px">轮末两种间隔相加。轮次间隔填 0 时按 300 毫秒执行。普通失败将持续重试，可随时停止。</p>
-        <p class="text-muted" style="margin-bottom:10px"><strong>打开自动替换即授权本次任务退选开关旁显示的原班。</strong>请先核对编号并关闭「跳过时间冲突」。启动后不再弹窗。未显示唯一原班、原班变化或重复授权时只选不退。退课后无法保证恢复名额。</p>
+        <p class="text-muted" style="margin-bottom:10px"><strong>开启「自动替换」即授权本次任务退选所示原班，执行前不再弹窗。</strong>请核对原班编号并关闭「跳过时间冲突」。发生冲突时，只有原班与授权唯一匹配且目标班有余量，程序才会先退原班再改选。改选明确失败且复查两班都未选上时，程序会尝试补回原班一次，但不保证能恢复名额。</p>
         <div class="toolbar">
             <button class="btn btn-success" id="btn-grab-start" disabled onclick="startGrab()">开始任务</button>
             <button class="btn btn-outline" id="review-plan" onclick="showReplacementPlan()">查看替换安排</button>

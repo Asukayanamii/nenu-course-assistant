@@ -81,6 +81,10 @@ def interact(url, writes, dialogs, errors, entered, release):
         with page.expect_response('**/api/cookies/check'):
             page.goto(url)
         page.click('#nav-grab')
+        hint = page.locator('#page-grab .toggle-hint')
+        assert '不执行自动替换' in hint.inner_text() and '-2' not in hint.inner_text()
+        assert hint.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+        assert '不保证能恢复名额' in page.locator('#page-grab').inner_text()
         page.locator('.conflict-preview', has_text='等待登录').wait_for()
         assert not previews
         assert page.locator('#grab-tbody input[type=checkbox]').is_disabled()
