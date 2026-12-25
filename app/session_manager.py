@@ -31,7 +31,7 @@ _client = None
 _saved_snapshot = None
 _last_persist = 0
 _heartbeat_started = False
-_browser_close_pending = False
+_browser_close_pending = None
 _stop_event = threading.Event()
 
 _state = {
@@ -46,7 +46,7 @@ _state = {
 # ---------- 客户端 ----------
 
 def _attach(client):
-    client.on_session_refresh = _on_renewed
+    client.on_session_refresh = lambda: _on_renewed(client)
     return client
 
 
@@ -125,14 +125,16 @@ def _on_browser_login(jar):
     global _client
     if not jar:
         return
-    with _lock:
-        _client = _attach(CourseClient(cookie_jar=jar, xklxdm=storage.get_xklxdm() or '08'))
+    worker = threading.current_thread()
+    client = CourseClient(cookie_jar=jar, xklxdm=storage.get_xklxdm() or '08')
+    with _persist_lock, _lock:
+        storage.save_cookie_jar(jar)
+        storage.save_settings(dict(session_mode=MODE_BROWSER, temporary_login=getattr(worker, 'fresh', False)))
+        _client = _attach(client)
         _state['mode'] = MODE_BROWSER
         _state['logged_in'] = True
         _state['last_ok_at'] = time.time()
         _state['last_error'] = ''
-    storage.save_cookie_jar(jar)
-    _save_mode(MODE_BROWSER)
     _maybe_schedule_browser_close()
 
 
@@ -148,26 +150,28 @@ def _maybe_schedule_browser_close():
     if client is None or not client.has_ticket():
         return
     with _lock:
-        if _browser_close_pending:
+        if _browser_close_pending is client:
             return
-        _browser_close_pending = True
-    threading.Timer(BROWSER_AUTO_CLOSE_DELAY, _auto_close_browser).start()
+        _browser_close_pending = client
+    threading.Timer(BROWSER_AUTO_CLOSE_DELAY, _auto_close_browser,
+                    args=(threading.current_thread(), client)).start()
 
 
-def _auto_close_browser():
+def _auto_close_browser(worker, client):
     """在独立线程中关闭：回调本身跑在浏览器线程里，不能就地关闭（会自锁）"""
     global _browser_close_pending
     try:
         if not storage.get_settings().get('auto_close_browser', True):
             return
-        if browser_session.status().get('running'):
+        if client is _client and browser_session.status().get('logged_in'):
             logger.info('已取得长期票根，自动关闭内置浏览器（后续由票根自动续期）')
-            browser_session.close()
+            browser_session.close(expected=worker)
     except Exception as e:
         logger.warning('自动关闭浏览器失败: %s', e)
     finally:
         with _lock:
-            _browser_close_pending = False
+            if _browser_close_pending is client:
+                _browser_close_pending = None
 
 
 def start_browser(headless=True):
@@ -176,29 +180,34 @@ def start_browser(headless=True):
     return browser_session.start(headless=headless)
 
 
-def open_browser_login():
+def open_browser_login(fresh=False):
     browser_session.set_login_handler(_on_browser_login)
-    return browser_session.open_login()
+    with _lock:
+        expired = bool(_state['last_error']) and not _state['logged_in']
+    return browser_session.open_login(
+        fresh=fresh or expired or storage.get_settings().get('temporary_login', False))
 
 
 def close_browser():
     return browser_session.close()
 
 
-def browser_refresh():
+def browser_refresh(course=False):
     """让浏览器重建会话；返回 (是否成功, 提示语)"""
     st = browser_session.status()
     if not st.get('running'):
         return False, '内置浏览器未运行，请先打开登录窗口'
-    ok, payload = browser_session.refresh()
+    client = get_client()
+    ok, payload = browser_session.refresh(course=course)
     if ok is None:
         return False, '浏览器无响应，请稍后重试'
     if ok:
-        _mark_ok()
-        return True, '会话已刷新'
-    logger.warning('浏览器会话刷新失败: %s', payload)
-    _mark_error('浏览器中的登录态已失效，请在登录窗口中重新登录')
-    return False, '登录态已失效，请在登录窗口中重新登录'
+        return True, '会话已同步'
+    message = payload or '未能验证登录，请重新登录'
+    with _lock:
+        if client is _client and not _state['logged_in']:
+            _state['last_error'] = message
+    return False, message
 
 
 # ---------- 续期 ----------
@@ -210,8 +219,10 @@ def _mark_ok():
         _state['last_error'] = ''
 
 
-def _mark_error(msg):
+def _mark_error(msg, client):
     with _lock:
+        if client is not _client:
+            return
         _state['logged_in'] = False
         _state['last_error'] = msg
 
@@ -219,7 +230,7 @@ def _mark_error(msg):
 def note_failure(client):
     with _lock:
         if client is _client:
-            _mark_error('登录状态未通过验证，请重新检查会话')
+            _mark_error('登录状态未通过验证，请重新检查会话', client)
 
 
 def note_success(client):
@@ -238,8 +249,10 @@ def _ticket_expired_msg():
             '请点击「打开登录窗口」重新登录一次（勾选「7天免登录」）')
 
 
-def _on_renewed():
+def _on_renewed(client):
     with _lock:
+        if client is not _client:
+            return
         _state['last_renew_at'] = time.time()
         _state['logged_in'] = True
         _state['last_error'] = ''
@@ -252,15 +265,16 @@ def renew():
     if not client:
         return False
     if client.check_login():
-        _mark_ok()
+        note_success(client)
         return True
+    if client is not _client:
+        return False
     if _refresh_from_browser():
-        _mark_ok()
         return True
     if client.renew_session(force=True):
-        _mark_ok()
+        note_success(client)
         return True
-    _mark_error(_manual_expired_msg() if not client.has_ticket() else _ticket_expired_msg())
+    _mark_error(_manual_expired_msg() if not client.has_ticket() else _ticket_expired_msg(), client)
     return False
 
 
@@ -294,19 +308,26 @@ def ping():
 
     result = client.load_config()
     if result.get('code', -1) >= 0:
-        _mark_ok()
+        note_success(client)
         persist()
         return True
 
     if result.get('code') != -401:
         return False
     logger.info('保活检测到会话失效，尝试恢复')
+    if client is not _client:
+        return False
+    browser = browser_session.status()
+    if browser.get('running') and not browser.get('headless'):
+        # 心跳不能把用户正在输入的登录页重定向回首页。
+        _mark_error('旧会话已失效，请在登录窗口完成认证并同步', client)
+        return False
     if _refresh_from_browser() or client.renew_session():
-        _mark_ok()
+        note_success(client)
         persist(force=True)
         return True
 
-    _mark_error(_manual_expired_msg() if not client.has_ticket() else _ticket_expired_msg())
+    _mark_error(_manual_expired_msg() if not client.has_ticket() else _ticket_expired_msg(), client)
     persist()
     return False
 
@@ -330,6 +351,8 @@ def persist(force=False):
     if not jar or not _persist_lock.acquire(blocking=False):
         return
     try:
+        if client is not _client:
+            return
         snapshot = _snapshot(jar)
         if not force and snapshot == _saved_snapshot:
             return

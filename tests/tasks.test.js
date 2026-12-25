@@ -258,3 +258,20 @@ test('旧页面冲突后保留旧版本，不能覆盖其他页面', async () =>
     assert.equal(await t.run('saveQueue'),false);
     assert.match(t.elements['list-warning'].textContent,/版本已变化/);
 });
+
+test('失效时独立登录与手动进入选课页使用各自的接口', async () => {
+    const t = runtime();
+    await t.run(`
+        fetch = async (url, init) => {
+            calls.push([url,init.method]);
+            return {json:async()=>({code:0})};
+        };
+        apiBrowserOpen(true).then(()=>apiBrowserRefresh(true))
+    `);
+    assert.deepEqual(t.calls.map(row=>Array.from(row)),[
+        ['/api/browser/open?fresh=1','POST'], ['/api/browser/refresh?course=1','POST']
+    ]);
+    t.run("renderBrowserStatus({browser:{available:true,running:true,message:'连接教务系统失败'}})");
+    assert.match(t.elements['browser-box'].innerHTML,/连接教务系统失败/);
+    assert.equal(t.elements['btn-browser-course'].disabled,false);
+});

@@ -192,3 +192,38 @@ class Routes(Offline):
         self.assertEqual(self.http.get(url).json['revision'], 0)
         self.assertEqual(self.http.post(url, json=dict(revision=0, items=[{}])).status_code, 400)
         self.assertEqual(storage.get_grab_list(), [dict(kcrwdm='A')])
+
+
+class Recovery(Offline):
+    def setUp(self):
+        super().setUp()
+        self.old = CourseClient()
+        for mock in (patch.object(session_manager, '_client', self.old),
+                     patch.dict(session_manager._state, logged_in=False, last_error='expired')):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_expiry_uses_clean_window(self):
+        with patch.object(session_manager.browser_session, 'open_login') as login, patch.object(
+            session_manager.browser_session, '_login_handler', None
+        ):
+            session_manager.open_browser_login()
+            login.assert_called_once_with(fresh=True)
+
+    def test_old_heartbeat_cannot_expire_new_login(self):
+        def late_failure():
+            session_manager._on_browser_login([dict(name='session', value='new', domain='local')])
+            return dict(code=-401)
+
+        with patch.object(self.old, 'load_config', side_effect=late_failure):
+            session_manager.ping()
+        self.assertTrue(session_manager._state['logged_in'])
+        self.assertIsNot(session_manager.get_client(), self.old)
+        self.assertEqual(storage.get_cookies(), {'session':'new'})
+
+    def test_heartbeat_does_not_redirect_interactive_login(self):
+        with patch.object(self.old, 'load_config', return_value=dict(code=-401)), patch.object(
+            session_manager.browser_session, 'status', return_value=dict(running=True, headless=False)
+        ), patch.object(session_manager.browser_session, 'refresh') as refresh:
+            self.assertFalse(session_manager.ping())
+            refresh.assert_not_called()

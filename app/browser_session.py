@@ -13,7 +13,9 @@ import logging
 import os
 import queue
 import threading
+import tempfile
 import time
+from urllib.parse import urlencode
 
 from .browser_lifecycle import BrowserController
 
@@ -89,11 +91,13 @@ def set_login_handler(fn):
 def _adopt(jar):
     """把浏览器里的会话交给会话管理器接管"""
     if not _login_handler:
-        return
+        return False
     try:
         _login_handler(jar)
+        return True
     except Exception as e:
-        logger.warning('会话接管回调异常: %s', e)
+        logger.warning('会话接管回调异常: %s', type(e).__name__)
+        return False
 
 
 def _jar_key(jar):
@@ -109,8 +113,7 @@ def _harvest(ctx):
     try:
         cookies = ctx.cookies()
     except Exception as e:
-        logger.warning('读取浏览器 Cookie 失败: %s', e)
-        return jar
+        raise RuntimeError('浏览器连接已断开') from e
     for c in cookies:
         domain = c.get('domain') or ''
         if 'nenu.edu.cn' not in domain:
@@ -127,25 +130,42 @@ def _harvest(ctx):
 
 
 def _probe(jar):
-    """用导出的 Cookie 试一次业务接口，判断登录是否可用"""
+    """返回校验后的会话或可公开的诊断信息，不触发旧会话续期。"""
     if not jar:
-        return False
+        return [], '请在登录窗口完成认证，再进入选课页面'
     from . import storage
     from .client import CourseClient
     try:
         client = CourseClient(cookie_jar=jar, xklxdm=storage.get_xklxdm() or '08')
-        return client._verify_login()
+        with client.session:
+            result = client.load_config(auto_renew=False)
+            code = result.get('code')
+            if type(code) is int and code >= 0 and code != 429:
+                verified = client.export_cookie_jar()
+                if verified:
+                    return verified, ''
+            if code in (-429, 429):
+                return [], '服务限流，请稍后再同步'
+            if code == -503:
+                return [], '连接教务系统失败，请检查网络'
+            if code == -502:
+                return [], '教务系统响应异常，请检查登录窗口是否有额外验证'
+            if code == -401:
+                return [], '尚未验证选课会话。登录后请点击「进入选课页并同步」'
+            return [], '选课配置未通过校验，请检查选课页面和开放时间'
     except Exception as e:
-        logger.warning('校验浏览器会话失败: %s', e)
-        return False
+        logger.warning('校验浏览器会话失败: %s', type(e).__name__)
+        return [], '登录校验异常，请检查本地配置和网络'
 
 
 # ---------- 浏览器线程 ----------
 
 class _BrowserWorker(threading.Thread):
-    def __init__(self, headless=True):
+    def __init__(self, headless=True, fresh=False):
         super().__init__(name='browser-session', daemon=True)
         self.headless = headless
+        self.fresh = fresh
+        self._temporary = None
         self._ctx = None
         self.commands = queue.Queue()
         self.stopping = threading.Event()
@@ -186,7 +206,11 @@ class _BrowserWorker(threading.Thread):
                 _state.update(open=False, logged_in=False)
 
     def _launch(self, p):
-        profile = profile_dir()
+        if self.fresh:
+            self._temporary = tempfile.TemporaryDirectory(prefix='nenu-login-', ignore_cleanup_errors=True)
+            profile = self._temporary.name
+        else:
+            profile = profile_dir()
         last_err = None
         for channel in BROWSER_CHANNELS:
             kwargs = {
@@ -212,11 +236,12 @@ class _BrowserWorker(threading.Thread):
             raise RuntimeError(
                 f'无法启动浏览器，请确认已安装 Edge 或 Chrome（{last_err}）')
 
+        self._ctx.on('close', lambda *_: self.request_stop())
         page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
         try:
             page.goto(START_URL, wait_until='domcontentloaded', timeout=60000)
         except Exception as e:
-            logger.warning('打开选课系统页面失败: %s', e)
+            logger.warning('打开选课系统页面失败: %s', type(e).__name__)
 
     def _close(self):
         if self._ctx is not None:
@@ -225,6 +250,8 @@ class _BrowserWorker(threading.Thread):
             except Exception as e:
                 logger.warning('关闭浏览器失败: %s', e)
             self._ctx = None
+        if self._temporary:
+            self._temporary.cleanup()
 
     def _loop(self):
         last_poll = 0.0
@@ -238,9 +265,8 @@ class _BrowserWorker(threading.Thread):
             if cmd == 'harvest':
                 reply.put(_harvest(self._ctx))
                 continue
-            if cmd == 'refresh':
-                # 整段结果作为载荷返回，交由调用方判断成功与否
-                reply.put(self._refresh())
+            if cmd in ('refresh', 'course'):
+                reply.put(self._refresh(course=cmd == 'course'))
                 continue
 
             now = time.time()
@@ -249,60 +275,68 @@ class _BrowserWorker(threading.Thread):
                 try:
                     self._poll()
                 except Exception as e:
-                    logger.warning('浏览器会话轮询异常: %s', e)
+                    logger.warning('浏览器会话轮询异常: %s', type(e).__name__)
+                    with _lock:
+                        _state['message'] = '浏览器连接中断，请重新打开登录窗口'
+                    self.request_stop()
 
     def _poll(self):
         """轮询浏览器会话：本地读 Cookie 很便宜，网络校验则按需节流"""
         jar = _harvest(self._ctx)
-        key = _jar_key(jar)
-        now = time.time()
-        changed = key != self._last_key
-        interval = 120 if self._was_ok else 15
-        if not changed or now - self._last_probe < MIN_PROBE_GAP:
-            if now - self._last_probe < interval:
-                return
-        self._last_key = key
-        self._last_probe = now
-
-        ok = _probe(jar)
         if self.stopping.is_set():
             return
-        with _lock:
-            _state['logged_in'] = ok
-            if ok:
-                _state['last_ok_at'] = now
-        if ok:
-            if not self._was_ok or changed:
-                _adopt(jar)
-            self._was_ok = True
-        else:
-            self._was_ok = False
+        key = _jar_key(jar)
+        now = time.monotonic()
+        changed = key != self._last_key
+        interval = 120 if self._was_ok else 15
+        if self._last_probe and now - self._last_probe < (MIN_PROBE_GAP if changed else interval):
+            return
+        self._verify(jar, force=False)
 
-    def _refresh(self):
-        """让浏览器重新走一遍选课系统入口（CAS 免密），换出新会话后导出"""
+    def _verify(self, jar, *, force):
+        key = _jar_key(jar)
+        changed = key != self._last_key
+        self._last_key = key
+        self._last_probe = time.monotonic()
+        verified, message = _probe(jar)
+        if self.stopping.is_set():
+            return False, '浏览器正在关闭'
+        ok = bool(verified)
+        if ok and (force or changed or not self._was_ok):
+            # 校验期间服务端可能轮换会话，不能再接管请求前的旧快照。
+            ok = _adopt(verified)
+            if not ok:
+                message = '登录已验证，但同步失败，请检查数据目录是否可写'
+        self._was_ok = ok
+        with _lock:
+            _state.update(logged_in=ok, message=message)
+            if ok:
+                _state['last_ok_at'] = time.time()
+        return ok, verified if ok else message
+
+    def _refresh(self, course=False):
+        """用户确认登录后可单独进入选课页面，保留认证页面。"""
         if self._ctx is None:
             return False, '浏览器未运行'
         try:
-            page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
-            page.goto(START_URL, wait_until='domcontentloaded', timeout=60000)
+            if course:
+                from . import storage
+                query = urlencode({'xklxdm': storage.get_xklxdm() or '08'})
+                url = START_URL + 'xsxk.html?' + query
+                page = next((p for p in self._ctx.pages if p.url == url), None)
+                if page is None:
+                    page = self._ctx.new_page()
+                page.bring_to_front()
+            else:
+                url = START_URL
+                page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+            page.goto(url, wait_until='domcontentloaded', timeout=20000)
             page.wait_for_timeout(1200)
+            jar = _harvest(self._ctx)
         except Exception as e:
-            logger.warning('浏览器刷新页面失败: %s', e)
-            return False, '页面刷新失败'
-        jar = _harvest(self._ctx)
-        ok = _probe(jar)
-        if self.stopping.is_set():
-            return False, '浏览器正在关闭'
-        with _lock:
-            _state['logged_in'] = ok
-            if ok:
-                _state['last_ok_at'] = time.time()
-        self._was_ok = ok
-        if ok:
-            self._last_key = _jar_key(jar)
-            self._last_probe = time.time()
-            _adopt(jar)
-        return (True, jar) if ok else (False, '登录校验失败')
+            logger.warning('浏览器刷新页面失败: %s', type(e).__name__)
+            return False, '页面刷新失败，请重新打开登录窗口'
+        return self._verify(jar, force=True)
 
 
 # ---------- 对外接口 ----------
@@ -328,9 +362,12 @@ def start(headless=True, timeout=OPEN_TIMEOUT):
     return _controller.start(headless, timeout)
 
 
-def open_login(timeout=OPEN_TIMEOUT):
-    """打开可见的登录窗口（已开启则复用）"""
-    ok, msg = start(headless=False, timeout=timeout)
+def open_login(timeout=OPEN_TIMEOUT, *, fresh=False):
+    """显式打开时重建窗口，避免复用只剩工作线程的实例。"""
+    reason = unavailable_reason()
+    if reason:
+        return False, reason
+    ok, msg = _controller.start(False, timeout, restart=True, fresh=fresh)
     if not ok:
         return False, msg
     return True, '请在弹出的浏览器窗口中完成登录（勾选「7天免登录」）'
@@ -340,13 +377,13 @@ def harvest(timeout=CMD_TIMEOUT):
     return _controller.send('harvest', timeout)
 
 
-def refresh(timeout=CMD_TIMEOUT):
+def refresh(timeout=CMD_TIMEOUT, *, course=False):
     """让浏览器重建会话，返回 (是否成功, Cookie 列表或错误信息)；无响应返回 (None, None)"""
-    result = _controller.send('refresh', timeout)
+    result = _controller.send('course' if course else 'refresh', timeout)
     if not isinstance(result, tuple) or len(result) != 2:
         return None, None
     return result
 
 
-def close(timeout=10):
-    return _controller.close(timeout)
+def close(timeout=10, *, expected=None):
+    return _controller.close(timeout, expected)

@@ -34,8 +34,8 @@ async function apiBrowserStatus() {
     return await r.json();
 }
 
-async function apiBrowserOpen() {
-    const r = await fetch('/api/browser/open', {method: 'POST'});
+async function apiBrowserOpen(fresh = false) {
+    const r = await fetch('/api/browser/open' + (fresh ? '?fresh=1' : ''), {method: 'POST'});
     return await r.json();
 }
 
@@ -44,8 +44,8 @@ async function apiBrowserClose() {
     return await r.json();
 }
 
-async function apiBrowserRefresh() {
-    const r = await fetch('/api/browser/refresh', {method: 'POST'});
+async function apiBrowserRefresh(course = false) {
+    const r = await fetch('/api/browser/refresh' + (course ? '?course=1' : ''), {method: 'POST'});
     return await r.json();
 }
 
