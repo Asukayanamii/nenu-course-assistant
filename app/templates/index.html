@@ -429,7 +429,7 @@ table tr:hover td { background: #fafbfc; }
             <button class="btn btn-sm btn-outline" id="notify-toggle" aria-pressed="false" onclick="toggleNotifications()">开启桌面通知</button>
         </div>
         <p class="text-muted" style="margin-bottom:6px">设置时间后点击开始任务。电脑需保持唤醒，超过预定时间 60 秒不再启动。</p>
-        <p class="text-muted" style="margin-bottom:10px">轮末两种间隔相加。轮次间隔填 0 时按 300 毫秒执行。普通失败将持续重试，可随时停止。</p>
+        <p class="text-muted" style="margin-bottom:10px">轮末两种间隔相加。轮次间隔填 0 时按 300 毫秒执行。挂机断网时持续重连，恢复后自动继续，可随时停止。退课结果不明时停止，请核对课表。</p>
         <p class="text-muted" style="margin-bottom:10px"><strong>开启「自动替换」即授权本次任务退选所示原班，执行前不再弹窗。</strong>请核对原班编号并关闭「跳过时间冲突」。发生冲突时，只有原班与授权唯一匹配且目标班有余量，程序才会先退原班再改选。改选明确失败且复查两班都未选上时，程序会尝试补回原班一次，但不保证能恢复名额。</p>
         <div class="toolbar">
             <button class="btn btn-success" id="btn-grab-start" disabled onclick="startGrab()">开始任务</button>
