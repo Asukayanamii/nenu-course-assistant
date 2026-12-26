@@ -13,7 +13,7 @@ from . import session_manager, storage
 from .pagination import pages, POOLS
 from .conflicts import preview
 from .course_list import clean_items
-from .diagnostics import brief, describe
+from .diagnostics import ClientFailure, brief, describe
 
 ACTIVE = {'waiting', 'running', 'paused', 'stopping'}
 RATE_LIMIT = re.compile(r'限流|过于?频繁|请求过多|访问频率过高|too many requests', re.I)
@@ -39,6 +39,33 @@ class Busy(Exception):
 
 class Halt(Exception):
     """只使用可以安全显示给用户的消息。"""
+
+
+class QueryOffline(Exception):
+    """放弃本次读取的快照，恢复后重新核对。"""
+
+
+def reconnect_reads(fn):
+    """仅包裹只读流程，禁止自动重放退选或改选。"""
+    @wraps(fn)
+    def read(self, *args, **kwargs):
+        failures = 0
+        while True:
+            self.checkpoint()
+            try:
+                result = fn(self, *args, **kwargs)
+            except QueryOffline as exc:
+                failures += 1
+                delay = (1, 2, 4, 5)[min(failures - 1, 3)]
+                if failures <= 4 or failures % 12 == 0:
+                    self.log(f'查询失败 · {exc} · 第 {failures} 次，{delay} 秒后重试',
+                             'warn', f'网络异常，{delay} 秒后自动重连')
+                self.wait(delay)
+                continue
+            if failures:
+                self.log('网络已恢复，已重新核对，继续任务')
+            return result
+    return read
 
 
 def label(course):
@@ -157,6 +184,8 @@ class Task:
         def fetch(**params):
             response = fn(**params)
             code = response.get('code', 0) if isinstance(response, dict) else None
+            if isinstance(response, ClientFailure) and code == -503:
+                raise QueryOffline(describe(response))
             if not isinstance(code, int) or code < 0:
                 self.log('查询失败 · ' + describe(response), 'warn', '查询失败，点击查看详情')
             return response
@@ -167,10 +196,20 @@ class Task:
             raise Halt('查询不完整，任务停止，请检查登录和已选课程')
         return result['rows']
 
+    @reconnect_reads
     def selected(self):
         return self.query(POOLS, self.client.query_yxkc)
 
     def write_result(self, result, c, action, *, can_confirm=False):
+        if isinstance(result, ClientFailure) and result.get('code') == -503:
+            self.log(f'{action} · {label(c)} · {describe(result)}，正在核对已选列表', 'warn')
+            ids = {row['kcrwdm'] for row in self.selected()}
+            if action != '退课' and c['kcrwdm'] in ids:
+                self.log(f'已核对选入 · {label(c)}', 'ok')
+                return 0
+            if action == '选课':
+                self.log('已选列表未找到目标班，按正常间隔进入下一轮', 'warn')
+                return -503
         try:
             code = checked(result)
         except Halt:
@@ -199,11 +238,9 @@ class Task:
             code = self.write_result(result, c, action)
         return code, result
 
-    def replace(self, c, message):
-        old = self.pairs.get(c['kcrwdm'])
-        if not old or CONFLICT.findall(message) != [old.get('kcmc')] or not c.get('kcptdm'):
-            return Retry('未能匹配授权原课，未退课')
-        selected = self.selected()
+    @reconnect_reads
+    def replacement_check(self, c, old):
+        selected = self.query(POOLS, self.client.query_yxkc)
         if any(r.get('kcrwdm') == c['kcrwdm'] for r in selected):
             return '已选上'
         matches = [r for r in selected if r.get('kcrwdm') == old['kcrwdm']]
@@ -222,6 +259,15 @@ class Task:
         count, capacity = (str(targets[0].get(k)) for k in ('jxbrs', 'pkrs'))
         if not count.isdecimal() or not capacity.isdecimal() or int(count) >= int(capacity):
             return Retry('目标课暂无余量')
+        return current
+
+    def replace(self, c, message):
+        old = self.pairs.get(c['kcrwdm'])
+        if not old or CONFLICT.findall(message) != [old.get('kcmc')] or not c.get('kcptdm'):
+            return Retry('未能匹配授权原课，未退课')
+        current = self.replacement_check(c, old)
+        if not isinstance(current, dict):
+            return current
         self.log('尝试退选 ' + label(current), 'warn', f"尝试退选 [{current['kcmc']}]")
         self.checkpoint()
         result = self.client.cancel_course(current['kcrwdm'], current.get('jxbdm', ''),
@@ -258,6 +304,8 @@ class Task:
             code, result = self.add(c)
             if code != -401:
                 self.auth_failures = 0
+                if code == -503:
+                    return Retry('网络异常后核对未选上')
                 if code >= 0:
                     return '已选上'
                 self.checkpoint()

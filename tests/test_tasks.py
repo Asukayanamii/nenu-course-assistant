@@ -12,6 +12,7 @@ OLD = dict(xqjc='星期二05,06节', kcmc='原课', kcrwdm='old', jxbdm='class',
 NEW = dict(xqjc='星期二05,06节', kcmc='目标', kcrwdm='new', xklxdm='08', kcptdm='p', jxbrs=1, pkrs=2)
 CONFLICT = dict(code=-1, message='与 您的《原课》上课时间有冲突')
 OK = dict(code=0)
+OFFLINE = tasks.ClientFailure(-503, '网络异常', cause='请求超时')
 
 
 class Tasks(unittest.TestCase):
@@ -54,6 +55,57 @@ class Tasks(unittest.TestCase):
         selected = iter([[OLD], later or []])
         self.client.query_yxkc.side_effect = lambda xklxdm, **kw: dict(
             rows=next(selected) if xklxdm == '02' else [])
+
+    def test_long_outage_rechecks_before_resuming(self):
+        task = self.task()
+        task.wait = Mock()
+        self.client.add_course.side_effect = [OFFLINE, OK]
+        self.client.query_yxkc.side_effect = [OFFLINE] * 15 + [dict(rows=[])] * 4
+        task.run()
+        self.assertEqual((task.success, task.round), (1, 2))
+        self.assertEqual([call.args[0] for call in task.wait.call_args_list],
+                         [1, 2, 4] + [5] * 12 + [task.delay, task.cycle])
+        self.assertTrue(any('网络已恢复' in log['text'] for log in task.logs))
+
+    def test_lost_confirmation_found_in_schedule(self):
+        self.client.add_course.side_effect = [dict(code=-2), OFFLINE]
+        self.client.query_yxkc.return_value = dict(rows=[NEW])
+        self.assertEqual(self.run_now()['success'], 1)
+        self.assertEqual(self.client.add_course.call_count, 2)
+
+    def test_recheck_original_after_capacity_outage(self):
+        self.client.add_course.return_value = CONFLICT
+        self.client.query_yxkc.side_effect = [dict(rows=[OLD])] * 4 + [dict(rows=[NEW])] * 4
+        self.client.query_kxkc.return_value = OFFLINE
+        self.assertEqual(self.run_now()['success'], 1)
+        self.client.cancel_course.assert_not_called()
+        self.client.add_course.assert_called_once()
+
+    def test_reconnect_can_stop(self):
+        task = self.task()
+        self.client.add_course.return_value = OFFLINE
+        self.client.query_yxkc.return_value = OFFLINE
+        task.wait = lambda seconds: task.stop()
+        task.run()
+        self.assertEqual(task.state, 'stopped')
+        self.client.query_yxkc.assert_called_once()
+
+    def test_lost_drop_is_never_repeated(self):
+        self.replacement()
+        self.client.cancel_course.return_value = OFFLINE
+        self.assertEqual(self.run_now()['state'], 'failed')
+        self.client.cancel_course.assert_called_once()
+        self.client.add_course.assert_called_once()
+        self.assertEqual(self.client.query_yxkc.call_count, 8)
+
+    def test_reconnect_before_restore(self):
+        self.replacement()
+        self.client.query_yxkc.side_effect = ([dict(rows=[OLD])] * 4 + [OFFLINE] * 6
+                                             + [dict(rows=[])] * 4)
+        self.assertEqual(self.run_now()['state'], 'done')
+        self.client.cancel_course.assert_called_once()
+        self.assertEqual([call.args[0] for call in self.client.add_course.call_args_list],
+                         ['new', 'new', 'old'])
 
     def test_confirm_success_before_skip_or_replace(self):
         for skip in (True, False):
